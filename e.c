@@ -4,6 +4,8 @@
 
 #include <stdio.h>
 #include <math.h>
+#include <stdlib.h>
+#include <string.h>
 
 typedef double type;  
 
@@ -115,6 +117,8 @@ type function()
 	mathfunc("fabs"  , fabs(v));
 	mathfunc("floor" , floor(v));
 	mathfunc("ceil"  , ceil(v));
+    mathfunc("round" , round(v));
+    mathfunc("trunc" , trunc(v));
 	mathfunc("sqrt"  , sqrt(v));
 	mathfunc("exp"   , exp(v));
 
@@ -134,7 +138,7 @@ type function()
 
 	mathfunc("ln"    , log(v));
 	mathfunc("log"   , log(v)/log(2));
-	
+
 	unknown(f);
 	return 0;
 }
@@ -162,11 +166,11 @@ type term()
 			return m * r;
 		}
 	
-	else if((c >= '0' && c <= '9') || c == '.')
-					return m * constant();
-					
-	else if(c >= 'a' && c <= 'z')
-					return m * function();
+	else if((c >= '0' && c <= '9') || c == '.') 
+            return m * constant();
+	else if(c >= 'a' && c <= 'z') 
+            return m * function();
+    else return 0;
 }
 
 
@@ -243,7 +247,7 @@ format(type X)
 	type i,f;
 	int d;
 	
-	if(!finite(X)) { printf("%f", X); return ; }
+	if(!isfinite(X)) { printf("%f", X); return ; }
 	
 	f = fabs(modf(X,&i));
 	d = floor(log10(fabs(X)))+1;
@@ -252,7 +256,7 @@ format(type X)
 		
 	/* printf("%.30f\n",(X)); */
 	
-	if(finite(f) && f!=0)
+	if(isfinite(f) && f!=0)
 		{
 			char *p, s[2000], t[2000];
 			
