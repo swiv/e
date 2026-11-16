@@ -1,20 +1,65 @@
 /* e - tiny command-line expression evaluator
  *
+ * Version 0.02718281: like the original's 0.02718, the version number
+ * follows the digits of e, one step (two digits) further.
+ *
  * History
- *   original   Apostolos Dimitromanolakis wrote "e", a recursive-descent
- *              evaluator with one character of lookahead (GPL-2). Release
- *              date unknown; the last known release is version 0.02718.
- *              Copies: https://github.com/casey/e, MacPorts port "math/e".
- *   later      The current maintainer added macOS fixes and more functions.
- *              Google Gemini then reviewed and changed the code (precision
- *              handling, bounded buffers, unary minus). Date not recorded.
- *   2026-11-16 Claude (Anthropic, model Claude Opus 5.5) rewrote it:
- *              correct unary-minus precedence, calls without brackets,
- *              exact number parsing, hex/binary/octal input and output,
- *              size suffixes, digit grouping, degree mode, variables and
- *              statements, comparisons, bit, rounding and statistics
- *              functions, test mode, exit status, help, unit tests and
- *              a man page.
+ *
+ * 0.02718, 2001-07-11 - Apostolos Dimitromanolakis, the original
+ *   - Recursive-descent parser with one character of lookahead, 4 KB of C
+ *     and a 7 KB binary; GPL-2, with README, EXAMPLES, GRAMMAR, makefile.
+ *   - Operators + - * / % ^ (right-associative) and ! (factorial by an
+ *     integer loop, so 0.5! was 1). [ ] work like ( ) to avoid quoting,
+ *     and need not match: (1+2] was 3.
+ *   - Constants pi and e. Functions abs fabs floor ceil sqrt exp, sin cos
+ *     tan and their inverses and hyperbolic versions, ln, and log in
+ *     base 2 (log256 = 8).
+ *   - 5e7 notation, where the exponent could be any term: 1e[2+1] = 1000.
+ *   - Function names were letters only, so the argument could follow
+ *     directly: log256, sqrt16, log1+log2+log3.
+ *   - No unary minus (the code for it was commented out). The README's
+ *     "zero-digit numbers" (e + is 0, e 5+ is 5) relied on term()
+ *     returning without a value, which is undefined behaviour; built
+ *     today, e 5+ prints 10.
+ *
+ * 2018-04-29 - the current maintainer, "macosx-patched"
+ *   - Builds on macOS with clang -std=c99: added <stdlib.h> and
+ *     <string.h>, replaced the deprecated finite() with isfinite().
+ *   - New functions round and trunc.
+ *   - term() returns 0 for an empty operand, which made the zero-digit
+ *     numbers well defined.
+ *
+ * 2026-09-22 - Google Gemini, "GEMINIIMPROVED"
+ *   - Fallback definitions of M_PI and M_E; globals renamed (g_argc ...)
+ *     to avoid shadowing warnings; uninitialised variable in syntax()
+ *     fixed; usage message when called without arguments.
+ *   - New constant tau, new functions cbrt, log10, log2; log changed from
+ *     base 2 to base 10.
+ *   - Function names may contain digits (for log10, log2), up to 31
+ *     characters. Side effect: since spaces are skipped, "sqrt 16",
+ *     "log 100" and log256 became errors.
+ *   - Unary + and - added, but applied before ^ and !, so -2^2 was 4.
+ *   - Brackets must match; an empty operand is a syntax error, which
+ *     ended the zero-digit numbers.
+ *   - Factorial through tgamma, so 0.5! is sqrt(pi)/2.
+ *   - Output: 0 handled, snprintf, precision clamped to 0..20 digits.
+ *     Side effect: 1e-25 printed 0 (the original printed it correctly).
+ *
+ * 0.02718281, 2026-11-16 - Claude (Anthropic, model Claude Opus 5.5)
+ *   - Rewritten parser: the whole expression is joined into one string;
+ *     -2^2 is -4 again; calls without brackets ("sqrt 16") work, and so
+ *     does the original's sqrt16 style; implicit multiplication (2pi);
+ *     ** for ^; comparisons; statements with ; and variables; ans.
+ *   - Numbers through strtod (correctly rounded), hex, binary and octal
+ *     input, _ separators, size suffixes k M G ... Ki Mi Gi ...
+ *   - New functions sgn, logb, pow, hypot, atan2, deg, rad, gamma, ncr,
+ *     npr, gcd, lcm, round with decimals, min, max, sum, mean, avg,
+ *     median, stddev, and, or, xor, shl, shr; constants phi, inf, nan.
+ *   - Options -x -b -o -s -p -g -d -t -h, --version; exit status 0/1/2;
+ *     errors on stderr with a correctly placed caret.
+ *   - Output: 15 significant digits, whole numbers up to 2^64 in full,
+ *     scientific notation for very large and very small results.
+ *   - Unit tests (test_e.c), man page (e.1), Makefile.
  *
  * License: GPL-2, as the original.
  *
@@ -49,7 +94,7 @@
 #define M_E 2.71828182845904523536
 #endif
 
-#define E_VERSION   "0.03"
+#define E_VERSION   "0.02718281"
 #define E_MAXARGS   64      /* arguments per function call */
 #define E_MAXVARS   64      /* variables per program */
 #define E_MAXSTMTS  256     /* statements per program */
@@ -550,7 +595,18 @@ static type name(void)
 	if (!strcmp(f, "ans")) return ans;
 	if ((i = find_const(f)) >= 0) return consts[i].value;
 	if ((i = find_var(f)) >= 0) return vars[i].value;
-	if (!(fn = find_func(f))) fail_at(start, "unknown function or variable");
+	if (!(fn = find_func(f)))
+	{
+		/* as in the original e: a function name directly followed by
+		   digits, like sqrt16 or sin2, is the function applied to them */
+		for (i = 0; f[i] && !isdigit((unsigned char)f[i]); i++) ;
+		if (i == 0 || !f[i] || strspn(f + i, "0123456789") != strlen(f + i))
+			fail_at(start, "unknown function or variable");
+		f[i] = 0;
+		if (!(fn = find_func(f))) fail_at(start, "unknown function or variable");
+		p = start + i;
+		next();
+	}
 
 	/* either a bracketed list, or one signed operand: "sqrt 16", "sin -1" */
 	if (c == '(' || c == '[') n = arglist(a);
@@ -771,7 +827,7 @@ static void format_value(char *out, size_t n, type x)
 
 	if (opt.sci)           snprintf(out, n, "%.*e", opt.prec < 0 ? 14 : opt.prec, x);
 	else if (opt.prec >= 0) snprintf(out, n, "%.*f", opt.prec, x);
-	else if (x == floor(x) && fabs(x) < 1e18) snprintf(out, n, "%.0f", x);
+	else if (x == floor(x) && fabs(x) <= E_TWO64) snprintf(out, n, "%.0f", x);
 	else                   snprintf(out, n, "%.15g", x);  /* hides 0.1+0.2 noise */
 
 	if (out[0] == '-' && strtod(out, NULL) == 0) memmove(out, out + 1, strlen(out));

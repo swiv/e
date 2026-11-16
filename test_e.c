@@ -316,6 +316,15 @@ static void test_functions(void)
 	EXACT("log10(1000)", 3);
 	EXACT("sqrt sqrt 16", 2);
 	EXACT("sqrt(sqrt(256))", 4);
+	EXACT("sqrt16", 4);                    /* original e: name then digits */
+	EXACT("sin0", 0);
+	EXACT("sqrt16^2", 16);
+	VAL("log1000", 3);
+	VAL("log256", log10(256));             /* base 10 here, base 2 in the original */
+	VAL("log2 256", 8);
+	EXACT("x1=7; x1", 7);                  /* a variable wins over the split */
+	ERR("abc12", "unknown", 0);
+	ERR("sqrt16x", "unknown", 0);
 	ERR("foo(2)", "unknown", 0);
 	ERR("1+foo", "unknown", 2);
 	ERR("atan2(1)", "wrong number", 0);
@@ -579,7 +588,7 @@ static void test_cli(void)
 	CLI("-5\n", 0, "--", "-5");
 	CLI("-3.14159265358979\n", 0, "-pi");
 	CLI("-0.841470984807897\n", 0, "-sin", "1");
-	CLI("e 0.03\n", 0, "--version");
+	CLI("e 0.02718281\n", 0, "--version");
 	CLIE("", "usage:", 1, "-x");
 	CLIE("", "1+*2\n  ^--- syntax error\n", 1, "1+*2");
 	CLIE("", "1+2+3+4+5+6+7+8+9+\nunexpected end ---^\n", 1, "1+2+3+4+5+6+7+8+9+");
@@ -594,8 +603,11 @@ static void test_cli(void)
 	CLI("9007199254740992\n", 0, "2^53");
 	CLI("10000000000000000\n", 0, "1e16+1");          /* beyond 2^53 */
 	CLI("123456789012345680\n", 0, "123456789012345678");
-	CLI("1e+18\n", 0, "1e18");
-	CLI("2.43290200817664e+18\n", 0, "20!");
+	CLI("1000000000000000000\n", 0, "1e18");
+	CLI("18446744073709551616\n", 0, "2^64");     /* exact, printed in full */
+	CLI("3.68934881474191e+19\n", 0, "2^65");
+	CLI("2432902008176640000\n", 0, "20!");
+	CLI("5.10909421717094e+19\n", 0, "21!");
 	CLI("0\n", 0, "-0");
 	CLI("0\n", 0, "-1*0");
 	CLI("inf\n", 2, "1/0");
@@ -626,7 +638,7 @@ static void test_cli(void)
 	CLI("0xff\n", 0, "-o", "-x", "255");   /* last base wins */
 	CLI("inf\n", 2, "-x", "1/0");
 	CLIE("1.5\n", "not an integer", 0, "-x", "1.5");
-	CLIE("1.84467440737096e+19\n", "too large", 0, "-x", "2^64");
+	CLIE("18446744073709551616\n", "too large", 0, "-x", "2^64");
 
 	SECTION("scientific and fixed");
 	CLI("1.23400000000000e+03\n", 0, "-s", "1234");
@@ -674,6 +686,40 @@ static void test_cli(void)
 	CLI("", 0, "-dt", "sin 30 == 0.5");
 }
 
+/* The EXAMPLES and README files that came with the original e */
+static void test_original_examples(void)
+{
+	SECTION("original EXAMPLES file");
+	CLI("2.71828182845905\n", 0, "e");
+	CLI("2\n", 0, "1+1");
+	CLI("4.60552052343747\n", 0, "log((5+3)!)");
+	CLI("12.1164996111234\n", 0, "log[15!]");
+	CLI("1\n", 0, "1/2+1/3+1/6");
+	CLI("4.260820476357\n", 0, "e!");
+	CLI("0.4\n", 0, "sin[asin[0.4]]");
+	CLI("3.14159265358979\n", 0, "e^ln[pi]");
+	CLI("18446744073709551616\n", 0, "2^64");
+
+	SECTION("original README");
+	VAL("3*log(pi+10!)", 3 * log10(M_PI + 3628800));
+	VAL("5*log(2+3)", 5 * log10(5));
+	VAL("5*log[2+3]", 5 * log10(5));
+	EXACT("5e7", 5e7);
+	VAL("log1+log2+log3", 0 + log2(log10(3)));  /* log2 is a function now */
+	VAL("log 1+log 2+log 3", log10(6));
+	/* "zero-digit numbers": the README says "e +" is 0, "e 5+" is 5 and
+	   "e^" is 1. Undefined behaviour in 2001, defined in 2018, errors
+	   since 2026. */
+	ERR("+", "unexpected end", 1);
+	ERR("5+", "unexpected end", 2);
+	ERR("e^", "unexpected end", 2);
+	ERR("--.+*.*^.+.--e^", "bad number", 2);
+	/* other differences from the 2001 code */
+	ERR("(1+2]", "expected closing bracket", 4);   /* original: 3 */
+	VAL("1e[2+1]", 3 * M_E);                       /* original: 1000 */
+	VAL("0.5!", sqrt(M_PI) / 2);                   /* original: 1 */
+}
+
 static void test_help(void)
 {
 	char out_s[16384];
@@ -708,6 +754,7 @@ int main(void)
 	test_degrees();
 	test_variables();
 	test_cli();
+	test_original_examples();
 	test_help();
 
 	printf("%d tests, %d failed\n", n_tests, n_failed);

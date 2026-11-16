@@ -1,6 +1,6 @@
 .\" Man page for e, the command-line expression evaluator.
 .\" View without installing:  man ./e.1
-.TH E 1 "2026-11-16" "e 0.03" "User Commands"
+.TH E 1 "2026-11-16" "e 0.02718281" "User Commands"
 .SH NAME
 e \- tiny command-line expression evaluator
 .SH SYNOPSIS
@@ -28,7 +28,7 @@ Calculations use IEEE double precision (about 15\(en16 significant
 digits).
 By default results are printed with up to 15 significant digits, which
 hides the small binary rounding errors of decimal fractions.
-Whole numbers below 10^18 are printed in full.
+Whole numbers up to 2^64 (about 1.8e19) are printed in full.
 .PP
 An expression may contain several statements separated by
 .BR ; .
@@ -273,6 +273,20 @@ is 4 and
 .B sqrt 2*2
 is 2.83.
 .PP
+As in the original
+.BR e ,
+a function name may be followed directly by digits:
+.B sqrt16
+is
+.BR "sqrt 16" .
+Exact names are tried first, so
+.B log2
+and
+.B log10
+are the functions of those names, and a variable such as
+.B x1
+is still a variable.
+.PP
 .nf
 .RS
 abs(x) fabs(x)     absolute value
@@ -303,12 +317,20 @@ shl(x,n) shr(x,n)  shift by n bits, 0 to 63
 .fi
 .SH EXAMPLES
 Everyday arithmetic; quote the expression if it contains
-.BR "* ( ) ; < > !" :
+.BR "* ( ) ; < > !" .
+Square brackets avoid the quotes in
+.BR bash :
 .PP
 .nf
 .RS
 $ e 2^10
 1024
+$ e 2^64
+18446744073709551616
+$ e log[15!]
+12.1164996111234
+$ e e^ln[pi]
+3.14159265358979
 $ e \(aq3*log(pi+10!)\(aq
 19.6792902265865
 $ e 365.25*24*3600            # seconds per year
@@ -553,6 +575,59 @@ prints 3.00.
 .IP \(bu
 Numbers may be at most 511 characters long, names 31 characters,
 function calls 64 arguments, a run 64 variables and 256 statements.
+.SS Differences from the original e
+.IP \(bu 2
+.B log
+is the base-10 logarithm; in the original it was base 2
+.RB ( log256
+was 8).
+Use
+.B log2
+for that.
+.IP \(bu
+The original README describes \(lqzero-digit numbers\(rq:
+.B e +
+is 0,
+.B e 5+
+is 5 and
+.B e e^
+is 1.
+In the original code this was undefined behaviour (built today,
+.B e 5+
+prints 10).
+The 2018 version made it work as described; since 2026 an empty operand
+is an error, because a mistyped expression that quietly returns a number
+is dangerous in scripts.
+.IP \(bu
+In the original, brackets did not have to match:
+.B (1+2]
+was 3.
+Here it is an error.
+.IP \(bu
+In the original, the exponent after
+.B e
+could be any term:
+.B 1e[2+1]
+was 1000.
+Here an exponent must be digits, so
+.B 1e[2+1]
+is 1\(mue\(mu3, about 8.15.
+Write
+.B 1e3
+or
+.BR "10^(2+1)" .
+.IP \(bu
+The original factorial took the integer part only:
+.B 0.5!
+was 1.
+Here it is \(sr\(*p/2, through the gamma function.
+.IP \(bu
+.B log1+log2+log3
+from the original README no longer means log(1)+log(2)+log(3), because
+.B log2
+is now a function of its own.
+Write
+.BR "log 1 + log 2 + log 3" .
 .SS Shell
 .IP \(bu 2
 .BR * ,
@@ -586,13 +661,40 @@ to use
 .B e
 without quotes.
 .SH HISTORY
-The original
+.TP 12
+.B 2001-07-11
+Version 0.02718, the original
 .B e
-was written by Apostolos Dimitromanolakis and released under the GPL\-2;
-its last known version is 0.02718.
-It was later extended for macOS and reviewed by Google Gemini.
-In November 2026 Claude (Anthropic) rewrote it, adding the features
-described here, unit tests and this manual.
+by Apostolos Dimitromanolakis: under 10k of C, GPL\-2.
+Operators, factorial, square brackets, pi and e, the
+.I math.h
+functions, ln and a base-2 log.
+.TP
+.B 2018-04-29
+macOS build by the current maintainer;
+.B round
+and
+.BR trunc .
+.TP
+.B 2026-09-22
+Revised by Google Gemini: unary minus,
+.BR tau ,
+.BR cbrt ,
+.BR log10 ,
+.BR log2 ,
+base-10
+.BR log ,
+non-integer factorials, stricter syntax checks.
+.TP
+.B 2026-11-16
+Version 0.02718281, rewritten by Claude (Anthropic): everything else
+described in this manual, unit tests and this manual.
+.PP
+The version number follows the digits of
+.IR e .
+The source file
+.I e.c
+has a detailed history of each version.
 .SH SEE ALSO
 .BR bc (1),
 .BR dc (1),
