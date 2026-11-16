@@ -1,12 +1,38 @@
 /* e - tiny command-line expression evaluator
  *
- * Based on "e" by Apostolos Dimitromanolakis (GPL-2), later extended.
- * This revision: proper unary-minus precedence, "sqrt 16" / "sin pi" without
- * parentheses, implicit multiplication (2pi), exact number parsing (strtod),
- * hex/binary input, multi-argument functions, interactive mode with "ans",
- * errors on stderr with a correctly placed caret.
+ * History
+ *   original   Apostolos Dimitromanolakis wrote "e", a recursive-descent
+ *              evaluator with one character of lookahead (GPL-2). Release
+ *              date unknown; the last known release is version 0.02718.
+ *              Copies: https://github.com/casey/e, MacPorts port "math/e".
+ *   later      The current maintainer added macOS fixes and more functions.
+ *              Google Gemini then reviewed and changed the code (precision
+ *              handling, bounded buffers, unary minus). Date not recorded.
+ *   2026-11-16 Claude (Anthropic, model Claude Opus 5.5) rewrote it:
+ *              correct unary-minus precedence, calls without brackets,
+ *              exact number parsing, hex/binary/octal input and output,
+ *              size suffixes, digit grouping, degree mode, variables and
+ *              statements, comparisons, bit, rounding and statistics
+ *              functions, test mode, exit status, help, unit tests and
+ *              a man page.
  *
- * Build: cc -O2 -Wall -o e e.c -lm
+ * License: GPL-2, as the original.
+ *
+ * Build:  cc -O2 -Wall -o e e.c -lm
+ * Tests:  cc -O2 -Wall -o test_e test_e.c -lm && ./test_e
+ *         (test_e.c includes this file with E_TEST defined)
+ *
+ * Grammar, lowest to highest precedence:
+ *   program    := statement { ';' statement }
+ *   statement  := name '=' comparison | comparison
+ *   comparison := sum [ ('<' | '<=' | '>' | '>=' | '==' | '!=') sum ]
+ *   sum        := product { ('+' | '-') product }
+ *   product    := unary { ('*' | '/' | '%') unary | implicit-multiplication }
+ *   unary      := ('-' | '+') unary | power
+ *   power      := postfix [ ('^' | '**') unary ]        (right-associative)
+ *   postfix    := primary { '!' }
+ *   primary    := number [suffix] | '(' comparison ')' | '[' comparison ']'
+ *               | constant | variable | function arguments
  */
 
 #include <stdio.h>
@@ -15,7 +41,6 @@
 #include <math.h>
 #include <ctype.h>
 #include <setjmp.h>
-#include <unistd.h>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -24,73 +49,480 @@
 #define M_E 2.71828182845904523536
 #endif
 
+#define E_VERSION   "0.03"
+#define E_MAXARGS   64      /* arguments per function call */
+#define E_MAXVARS   64      /* variables per program */
+#define E_MAXSTMTS  256     /* statements per program */
+#define E_TWO64     18446744073709551616.0
+
 typedef double type;
 
-static const char *buf;     /* whole expression */
-static const char *p;       /* position of the NEXT unread char */
-static char c;              /* current lookahead (non-space) */
-static const char *cpos;    /* where c was read from (for the caret) */
-static type ans = 0;
-static int interactive = 0;
+/* ------------------------------------------------------------------ */
+/* options                                                            */
+
+static struct
+{
+	int  base;      /* output base: 10, 16, 2 or 8 */
+	int  sci;       /* scientific notation */
+	int  prec;      /* decimals; -1 = automatic */
+	int  group;     /* digit grouping */
+	char sep;       /* grouping separator; 0 = default */
+	int  degrees;   /* trigonometry in degrees */
+	int  test;      /* exit status only */
+} opt;
+
+static void reset_options(void)
+{
+	memset(&opt, 0, sizeof opt);
+	opt.base = 10;
+	opt.prec = -1;
+}
+
+/* ------------------------------------------------------------------ */
+/* parser state and errors                                            */
+
+static const char *buf;     /* the whole program text */
+static const char *p;       /* next unread character */
+static const char *cpos;    /* where the lookahead c was read */
+static char c;              /* lookahead, spaces skipped; 0 at end */
+static type ans;            /* value of the previous statement */
+static const char *fname_pos; /* name of the function being applied */
+
 static jmp_buf on_error;
+static const char *err_msg;
+static int err_col;
+static const char *warning; /* set by output formatting */
+
+static struct { char name[32]; type value; } vars[E_MAXVARS];
+static int nvars;
 
 static void next(void)
 {
-	while (*p == ' ' || *p == '\t') p++;
+	while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
 	cpos = p;
 	c = *p ? *p++ : 0;
 }
 
-static void fail(const char *msg)
+static void fail_at(const char *where, const char *msg)
 {
-	int col = (int)(cpos - buf);
-	fprintf(stderr, "%s\n", buf);
-	if (col > 16) fprintf(stderr, "%*s%s ---^\n", col - 16, "", msg);
-	else          fprintf(stderr, "%*s^--- %s\n", col, "", msg);
-	if (interactive) longjmp(on_error, 1);
-	exit(1);
+	err_msg = msg;
+	err_col = (int)(where - buf);
+	longjmp(on_error, 1);
 }
 
-static type E(void);
+static void fail(const char *msg) { fail_at(cpos, msg); }
+
+/* ------------------------------------------------------------------ */
+/* math helpers                                                       */
+
+static int is_int(type x) { return isfinite(x) && x == floor(x); }
+
+static type from_rad(type x) { return opt.degrees ? x * 180 / M_PI : x; }
+
+/* sine in degrees, exact at multiples of 30 where the result is rational */
+static type sind(type x)
+{
+	type r = fmod(x, 360);
+	if (r < 0) r += 360;
+	if (r == 0 || r == 180)  return 0;
+	if (r == 90)             return 1;
+	if (r == 270)            return -1;
+	if (r == 30 || r == 150) return 0.5;
+	if (r == 210 || r == 330) return -0.5;
+	return sin(r * M_PI / 180);
+}
+
+static type tand(type x)
+{
+	type r = fmod(x, 180);
+	if (r < 0) r += 180;
+	if (r == 0)   return 0;
+	if (r == 45)  return 1;
+	if (r == 90)  return INFINITY;
+	if (r == 135) return -1;
+	return tan(r * M_PI / 180);
+}
+
+static type factorial(type x)
+{
+	if (is_int(x) && x < 0) return NAN;    /* pole: same on every libm */
+	if (is_int(x) && x >= 0 && x <= 22)   /* exact in double up to 22! */
+	{
+		type r = 1;
+		int i;
+		for (i = 2; i <= (int)x; i++) r *= i;
+		return r;
+	}
+	return tgamma(x + 1);
+}
+
+static type gcd2(type a, type b)
+{
+	a = fabs(a); b = fabs(b);
+	while (b != 0) { type t = fmod(a, b); a = b; b = t; }
+	return a;
+}
+
+static unsigned long long to_bits(type x)
+{
+	if (!is_int(x) || x < 0 || x >= E_TWO64)
+		fail_at(fname_pos, "bit functions need integers from 0 to 2^64-1");
+	return (unsigned long long)x;
+}
+
+static int shift_count(type n)
+{
+	if (!is_int(n) || n < 0 || n > 63)
+		fail_at(fname_pos, "shift count must be 0..63");
+	return (int)n;
+}
+
+static int cmp_type(const void *a, const void *b)
+{
+	type x = *(const type *)a, y = *(const type *)b;
+	return (x > y) - (x < y);
+}
+
+/* ------------------------------------------------------------------ */
+/* built-in functions                                                 */
+
+#define FN1(id, expr) \
+	static type id(const type *a, int n) { type x = a[0]; (void)n; return (expr); }
+
+FN1(f_abs,   fabs(x))
+FN1(f_sgn,   (type)((x > 0) - (x < 0)))
+FN1(f_floor, floor(x))
+FN1(f_ceil,  ceil(x))
+FN1(f_trunc, trunc(x))
+FN1(f_sqrt,  sqrt(x))
+FN1(f_cbrt,  cbrt(x))
+FN1(f_exp,   exp(x))
+FN1(f_ln,    log(x))
+FN1(f_log10, log10(x))
+FN1(f_log2,  log2(x))
+FN1(f_sin,   opt.degrees ? sind(x) : sin(x))
+FN1(f_cos,   opt.degrees ? sind(x + 90) : cos(x))
+FN1(f_tan,   opt.degrees ? tand(x) : tan(x))
+FN1(f_asin,  from_rad(asin(x)))
+FN1(f_acos,  from_rad(acos(x)))
+FN1(f_atan,  from_rad(atan(x)))
+FN1(f_sinh,  sinh(x))
+FN1(f_cosh,  cosh(x))
+FN1(f_tanh,  tanh(x))
+FN1(f_asinh, asinh(x))
+FN1(f_acosh, acosh(x))
+FN1(f_atanh, atanh(x))
+FN1(f_deg,   x * 180 / M_PI)
+FN1(f_rad,   x * M_PI / 180)
+FN1(f_gamma, tgamma(x))
+
+static type f_round(const type *a, int n)
+{
+	type m;
+	if (n == 1) return round(a[0]);
+	if (!is_int(a[1])) fail_at(fname_pos, "number of decimals must be an integer");
+	if (a[1] >= 0) { m = pow(10, a[1]);  return round(a[0] * m) / m; }
+	m = pow(10, -a[1]);
+	return round(a[0] / m) * m;
+}
+
+static type f_atan2(const type *a, int n) { (void)n; return from_rad(atan2(a[0], a[1])); }
+static type f_hypot(const type *a, int n) { (void)n; return hypot(a[0], a[1]); }
+static type f_pow(const type *a, int n)   { (void)n; return pow(a[0], a[1]); }
+static type f_logb(const type *a, int n)  { (void)n; return log(a[1]) / log(a[0]); }
+static type f_gcd(const type *a, int n)   { (void)n; return gcd2(a[0], a[1]); }
+
+static type f_lcm(const type *a, int n)
+{
+	type g = gcd2(a[0], a[1]);
+	(void)n;
+	return g == 0 ? 0 : fabs(a[0] / g * a[1]);
+}
+
+static type f_ncr(const type *a, int n)
+{
+	type N = a[0], k = a[1], r = 1;
+	int i;
+	(void)n;
+	if (is_int(N) && is_int(k) && N >= 0)
+	{
+		if (k < 0 || k > N) return 0;
+		if (k > N - k) k = N - k;
+		for (i = 1; i <= (int)k; i++) r = r * (N - k + i) / i;
+		return r;
+	}
+	return tgamma(N + 1) / (tgamma(k + 1) * tgamma(N - k + 1));
+}
+
+static type f_npr(const type *a, int n)
+{
+	type N = a[0], k = a[1], r = 1;
+	int i;
+	(void)n;
+	if (is_int(N) && is_int(k) && N >= 0)
+	{
+		if (k < 0 || k > N) return 0;
+		for (i = 0; i < (int)k; i++) r *= N - i;
+		return r;
+	}
+	return tgamma(N + 1) / tgamma(N - k + 1);
+}
+
+static type f_min(const type *a, int n)
+{
+	type r = a[0];
+	int i;
+	for (i = 1; i < n; i++) if (a[i] < r) r = a[i];
+	return r;
+}
+
+static type f_max(const type *a, int n)
+{
+	type r = a[0];
+	int i;
+	for (i = 1; i < n; i++) if (a[i] > r) r = a[i];
+	return r;
+}
+
+static type f_sum(const type *a, int n)
+{
+	type r = 0;
+	int i;
+	for (i = 0; i < n; i++) r += a[i];
+	return r;
+}
+
+static type f_mean(const type *a, int n) { return f_sum(a, n) / n; }
+
+static type f_median(const type *a, int n)
+{
+	type s[E_MAXARGS];
+	memcpy(s, a, (size_t)n * sizeof *a);
+	qsort(s, (size_t)n, sizeof *s, cmp_type);
+	return n % 2 ? s[n / 2] : (s[n / 2 - 1] + s[n / 2]) / 2;
+}
+
+static type f_stddev(const type *a, int n)    /* sample standard deviation */
+{
+	type m = f_mean(a, n), q = 0;
+	int i;
+	for (i = 0; i < n; i++) q += (a[i] - m) * (a[i] - m);
+	return sqrt(q / (n - 1));
+}
+
+static type f_and(const type *a, int n)
+{
+	unsigned long long r = to_bits(a[0]);
+	int i;
+	for (i = 1; i < n; i++) r &= to_bits(a[i]);
+	return (type)r;
+}
+
+static type f_or(const type *a, int n)
+{
+	unsigned long long r = to_bits(a[0]);
+	int i;
+	for (i = 1; i < n; i++) r |= to_bits(a[i]);
+	return (type)r;
+}
+
+static type f_xor(const type *a, int n)
+{
+	unsigned long long r = to_bits(a[0]);
+	int i;
+	for (i = 1; i < n; i++) r ^= to_bits(a[i]);
+	return (type)r;
+}
+
+static type f_shl(const type *a, int n)
+{
+	unsigned long long x = to_bits(a[0]);
+	(void)n;
+	return (type)(x << shift_count(a[1]));
+}
+
+static type f_shr(const type *a, int n)
+{
+	unsigned long long x = to_bits(a[0]);
+	(void)n;
+	return (type)(x >> shift_count(a[1]));
+}
+
+typedef type (*efunc)(const type *, int);
+
+static const struct func
+{
+	const char *name;
+	int min, max;           /* argument count; max -1 = up to E_MAXARGS */
+	efunc fn;
+	const char *args, *help;
+} funcs[] =
+{
+	{ "abs",    1, 1,  f_abs,    "x",      "absolute value" },
+	{ "fabs",   1, 1,  f_abs,    "x",      "same as abs" },
+	{ "sgn",    1, 1,  f_sgn,    "x",      "sign: -1, 0 or 1" },
+	{ "floor",  1, 1,  f_floor,  "x",      "round down" },
+	{ "ceil",   1, 1,  f_ceil,   "x",      "round up" },
+	{ "round",  1, 2,  f_round,  "x[,n]",  "round half away from zero, to n decimals" },
+	{ "trunc",  1, 1,  f_trunc,  "x",      "round toward zero" },
+	{ "sqrt",   1, 1,  f_sqrt,   "x",      "square root" },
+	{ "cbrt",   1, 1,  f_cbrt,   "x",      "cube root" },
+	{ "exp",    1, 1,  f_exp,    "x",      "e^x" },
+	{ "ln",     1, 1,  f_ln,     "x",      "natural logarithm" },
+	{ "log",    1, 1,  f_log10,  "x",      "base-10 logarithm" },
+	{ "log10",  1, 1,  f_log10,  "x",      "base-10 logarithm" },
+	{ "log2",   1, 1,  f_log2,   "x",      "base-2 logarithm" },
+	{ "logb",   2, 2,  f_logb,   "b,x",    "logarithm of x to base b" },
+	{ "pow",    2, 2,  f_pow,    "x,y",    "x^y" },
+	{ "hypot",  2, 2,  f_hypot,  "x,y",    "sqrt(x^2+y^2) without overflow" },
+	{ "sin",    1, 1,  f_sin,    "x",      "sine" },
+	{ "cos",    1, 1,  f_cos,    "x",      "cosine" },
+	{ "tan",    1, 1,  f_tan,    "x",      "tangent" },
+	{ "asin",   1, 1,  f_asin,   "x",      "arc sine" },
+	{ "acos",   1, 1,  f_acos,   "x",      "arc cosine" },
+	{ "atan",   1, 1,  f_atan,   "x",      "arc tangent" },
+	{ "atan2",  2, 2,  f_atan2,  "y,x",    "angle of the point (x,y)" },
+	{ "sinh",   1, 1,  f_sinh,   "x",      "hyperbolic sine" },
+	{ "cosh",   1, 1,  f_cosh,   "x",      "hyperbolic cosine" },
+	{ "tanh",   1, 1,  f_tanh,   "x",      "hyperbolic tangent" },
+	{ "asinh",  1, 1,  f_asinh,  "x",      "inverse hyperbolic sine" },
+	{ "acosh",  1, 1,  f_acosh,  "x",      "inverse hyperbolic cosine" },
+	{ "atanh",  1, 1,  f_atanh,  "x",      "inverse hyperbolic tangent" },
+	{ "deg",    1, 1,  f_deg,    "x",      "radians to degrees" },
+	{ "rad",    1, 1,  f_rad,    "x",      "degrees to radians" },
+	{ "gamma",  1, 1,  f_gamma,  "x",      "gamma function" },
+	{ "ncr",    2, 2,  f_ncr,    "n,k",    "combinations" },
+	{ "npr",    2, 2,  f_npr,    "n,k",    "permutations" },
+	{ "gcd",    2, 2,  f_gcd,    "a,b",    "greatest common divisor" },
+	{ "lcm",    2, 2,  f_lcm,    "a,b",    "least common multiple" },
+	{ "min",    1, -1, f_min,    "x,...",  "smallest argument" },
+	{ "max",    1, -1, f_max,    "x,...",  "largest argument" },
+	{ "sum",    1, -1, f_sum,    "x,...",  "sum" },
+	{ "mean",   1, -1, f_mean,   "x,...",  "arithmetic mean" },
+	{ "avg",    1, -1, f_mean,   "x,...",  "same as mean" },
+	{ "median", 1, -1, f_median, "x,...",  "median" },
+	{ "stddev", 2, -1, f_stddev, "x,...",  "sample standard deviation (n-1)" },
+	{ "and",    2, -1, f_and,    "x,...",  "bitwise and" },
+	{ "or",     2, -1, f_or,     "x,...",  "bitwise or" },
+	{ "xor",    2, -1, f_xor,    "x,...",  "bitwise exclusive or" },
+	{ "shl",    2, 2,  f_shl,    "x,n",    "shift left by n bits (mod 2^64)" },
+	{ "shr",    2, 2,  f_shr,    "x,n",    "shift right by n bits" },
+	{ NULL, 0, 0, NULL, NULL, NULL }
+};
+
+static const struct { const char *name; type value; } consts[] =
+{
+	{ "pi",  M_PI },
+	{ "e",   M_E },
+	{ "tau", 2 * M_PI },
+	{ "phi", 1.61803398874989484820 },
+	{ "inf", INFINITY },
+	{ "nan", NAN },
+	{ NULL, 0 }
+};
+
+static const struct func *find_func(const char *name)
+{
+	const struct func *f;
+	for (f = funcs; f->name; f++) if (!strcmp(f->name, name)) return f;
+	return NULL;
+}
+
+static int find_const(const char *name)
+{
+	int i;
+	for (i = 0; consts[i].name; i++) if (!strcmp(consts[i].name, name)) return i;
+	return -1;
+}
+
+static int find_var(const char *name)
+{
+	int i;
+	for (i = 0; i < nvars; i++) if (!strcmp(vars[i].name, name)) return i;
+	return -1;
+}
+
+/* ------------------------------------------------------------------ */
+/* parser                                                             */
+
+static type comparison(void);
 static type unary(void);
-static type postfix(void);
+
+/* Size suffix directly after a number: k K M G T P E (powers of 1000),
+   with 'i' powers of 1024 (Ki Mi ...), optionally followed by 'B'.
+   It must not be followed by a letter or digit. */
+static int size_suffix(const char *s, type *mul, int *len)
+{
+	static const char units[] = "kMGTPE";
+	const char *u;
+	int i = 1, bin;
+
+	if (*s == 'K') u = units;
+	else if (!*s || !(u = strchr(units, *s))) return 0;
+	bin = s[1] == 'i';
+	if (bin) i++;
+	if (s[i] == 'B') i++;
+	if (isalnum((unsigned char)s[i]) || s[i] == '_') return 0;
+	*mul = pow(bin ? 1024 : 1000, (int)(u - units) + 1);
+	*len = i;
+	return 1;
+}
 
 static type number(void)
 {
-	const char *start = cpos;
-	char *end;
-	type r;
+	const char *start = cpos, *q = start;
+	char tmp[512], *end;
+	int map[513], k = 0, used, len;
+	type r, mul;
 
-	if (start[0] == '0' && (start[1] == 'b' || start[1] == 'B'))
+	/* copy the literal without '_' digit separators, remembering where
+	   each copied character came from */
+	for (;;)
 	{
-		/* binary: 0b1011 */
-		const char *q = start + 2;
+		char ch = *q;
+		if (ch == '_') { q++; continue; }
+		if (!(isalnum((unsigned char)ch) || ch == '.' ||
+		      ((ch == '+' || ch == '-') && k > 0 && strchr("eEpP", tmp[k - 1]))))
+			break;
+		if (k == 511) fail("number too long");
+		map[k] = (int)(q - start);
+		tmp[k++] = ch;
+		q++;
+	}
+	tmp[k] = 0;
+	map[k] = (int)(q - start);
+
+	if (tmp[0] == '0' && strchr("bBoO", tmp[1]) && tmp[1])
+	{
+		int base = (tmp[1] == 'b' || tmp[1] == 'B') ? 2 : 8;
+		used = 2;
 		r = 0;
-		if (*q != '0' && *q != '1') fail("bad binary number");
-		while (*q == '0' || *q == '1') r = r * 2 + (*q++ - '0');
-		end = (char *)q;
+		if (!(tmp[2] >= '0' && tmp[2] < '0' + base)) fail("bad number");
+		while (tmp[used] >= '0' && tmp[used] < '0' + base) r = r * base + (tmp[used++] - '0');
 	}
 	else
 	{
-		/* strtod: exact decimal conversion, also 1e-3, 0x1F, 0x1p4 */
-		r = strtod(start, &end);
-		if (end == start) fail("bad number");
+		/* strtod: correctly rounded decimal, exponents, hex 0x1F, 0x1p4 */
+		r = strtod(tmp, &end);
+		if (end == tmp) fail("bad number");
+		used = (int)(end - tmp);
 	}
-	p = end;
+
+	p = start + map[used];
+	if (size_suffix(p, &mul, &len)) { r *= mul; p += len; }
 	next();
 	return r;
 }
 
-/* Comma-separated argument list after '(' or '[', returns count */
-static int arglist(type *a, int max)
+static int arglist(type *a)
 {
 	char close = (c == '(') ? ')' : ']';
 	int n = 0;
 	next();
 	for (;;)
 	{
-		if (n == max) fail("too many arguments");
-		a[n++] = E();
+		if (n == E_MAXARGS) fail("too many arguments");
+		a[n++] = comparison();
 		if (c == ',') { next(); continue; }
 		if (c != close) fail("expected closing bracket");
 		next();
@@ -98,79 +530,36 @@ static int arglist(type *a, int max)
 	}
 }
 
-static type gcd_(type a, type b)
-{
-	a = fabs(a); b = fabs(b);
-	while (b != 0) { type t = fmod(a, b); a = b; b = t; }
-	return a;
-}
-
-static type function(void)
+static type name(void)
 {
 	char f[32];
 	const char *start = cpos;
-	int len = 0, n;
-	type a[8], v;
+	const struct func *fn;
+	type a[E_MAXARGS];
+	int len = 0, n, i;
 
-	/* identifier: letter followed by letters/digits with NO space inside,
-	   so "log10(x)" works but "log 100" is log(100) */
 	f[len++] = c;
 	while (isalnum((unsigned char)*p) || *p == '_')
 	{
-		if (len == 31) fail("name too long");
+		if (len == 31) fail_at(start, "name too long");
 		f[len++] = *p++;
 	}
 	f[len] = 0;
 	next();
 
-	if (!strcmp(f, "pi"))  return M_PI;
-	if (!strcmp(f, "e"))   return M_E;
-	if (!strcmp(f, "tau")) return 2 * M_PI;
 	if (!strcmp(f, "ans")) return ans;
-	if (!strcmp(f, "inf")) return INFINITY;
-	if (!strcmp(f, "nan")) return NAN;
+	if ((i = find_const(f)) >= 0) return consts[i].value;
+	if ((i = find_var(f)) >= 0) return vars[i].value;
+	if (!(fn = find_func(f))) fail_at(start, "unknown function or variable");
 
-	/* argument: either a bracketed list, or a single signed operand
-	   ("sin pi", "sqrt 16", "sin -1"); note "sin x^2" = (sin x)^2 */
-	if (c == '(' || c == '[') n = arglist(a, 8);
+	/* either a bracketed list, or one signed operand: "sqrt 16", "sin -1" */
+	if (c == '(' || c == '[') n = arglist(a);
 	else { a[0] = unary(); n = 1; }
-	v = a[0];
 
-#define F1(name, expr) if (!strcmp(f, name)) { if (n != 1) goto argc; return expr; }
-#define F2(name, expr) if (!strcmp(f, name)) { if (n != 2) goto argc; return expr; }
-
-	F1("abs", fabs(v))   F1("fabs", fabs(v))  F1("sgn", (v > 0) - (v < 0))
-	F1("floor", floor(v)) F1("ceil", ceil(v)) F1("round", round(v)) F1("trunc", trunc(v))
-	F1("sqrt", sqrt(v))  F1("cbrt", cbrt(v))  F1("exp", exp(v))
-	F1("sin", sin(v))    F1("cos", cos(v))    F1("tan", tan(v))
-	F1("asin", asin(v))  F1("acos", acos(v))  F1("atan", atan(v))
-	F1("sinh", sinh(v))  F1("cosh", cosh(v))  F1("tanh", tanh(v))
-	F1("asinh", asinh(v)) F1("acosh", acosh(v)) F1("atanh", atanh(v))
-	F1("ln", log(v))     F1("log", log10(v))  F1("log10", log10(v)) F1("log2", log2(v))
-	F1("gamma", tgamma(v))
-	F1("deg", v * 180 / M_PI)   /* radians -> degrees */
-	F1("rad", v * M_PI / 180)   /* degrees -> radians */
-
-	F2("atan2", atan2(a[0], a[1]))
-	F2("hypot", hypot(a[0], a[1]))
-	F2("pow",   pow(a[0], a[1]))
-	F2("logb",  log(a[1]) / log(a[0]))     /* logb(2,8) = 3 */
-	F2("gcd",   gcd_(a[0], a[1]))
-	F2("ncr",   round(tgamma(a[0] + 1) / (tgamma(a[1] + 1) * tgamma(a[0] - a[1] + 1))))
-
-	if (!strcmp(f, "min") || !strcmp(f, "max"))
-	{
-		int i, mx = f[1] == 'a';
-		for (i = 1; i < n; i++) if (mx ? a[i] > v : a[i] < v) v = a[i];
-		return v;
-	}
-
-	cpos = start;
-	fail("unknown function");
-argc:
-	cpos = start;
-	fail("wrong number of arguments");
-	return 0;
+	if (n < fn->min || (fn->max >= 0 && n > fn->max))
+		fail_at(start, "wrong number of arguments");
+	fname_pos = start;
+	return fn->fn(a, n);
 }
 
 static type primary(void)
@@ -180,31 +569,38 @@ static type primary(void)
 		char close = (c == '(') ? ')' : ']';
 		type r;
 		next();
-		r = E();
+		r = comparison();
 		if (c != close) fail("expected closing bracket");
 		next();
 		return r;
 	}
 	if (isdigit((unsigned char)c) || c == '.') return number();
-	if (isalpha((unsigned char)c)) return function();
+	if (isalpha((unsigned char)c)) return name();
 	fail(c ? "syntax error" : "unexpected end");
 	return 0;
 }
 
-/* postfix: primary followed by any number of '!' */
 static type postfix(void)
 {
 	type r = primary();
-	while (c == '!') { next(); r = tgamma(r + 1); }
+	/* '!' is factorial unless it starts "!=" (but "3!==6" is a factorial) */
+	while (c == '!' && (*p != '=' || p[1] == '='))
+	{
+		next();
+		r = factorial(r);
+	}
 	return r;
 }
 
-/* power: right-associative, binds tighter than unary minus on its left
-   (-2^2 = -4) but allows a sign on its right (2^-1 = 0.5) */
 static type power(void)
 {
 	type r = postfix();
-	if (c == '^') { next(); r = pow(r, unary()); }
+	if (c == '^' || (c == '*' && *p == '*'))
+	{
+		if (c == '*') p++;
+		next();
+		r = pow(r, unary());
+	}
 	return r;
 }
 
@@ -215,12 +611,7 @@ static type unary(void)
 	return power();
 }
 
-static int starts_operand(void)
-{
-	return c == '(' || c == '[' || c == '.' || isalnum((unsigned char)c);
-}
-
-static type F(void)
+static type product(void)
 {
 	type r = unary();
 	for (;;)
@@ -228,74 +619,351 @@ static type F(void)
 		if      (c == '*') { next(); r *= unary(); }
 		else if (c == '/') { next(); r /= unary(); }
 		else if (c == '%') { next(); r = fmod(r, unary()); }
-		else if (starts_operand()) r *= power();  /* implicit: 2pi, 3(4+1) */
+		/* implicit multiplication before a bracket or a name: 2pi, 3(4+1) */
+		else if (c == '(' || c == '[' || isalpha((unsigned char)c)) r *= power();
 		else break;
 	}
 	return r;
 }
 
-static type E(void)
+static type sum(void)
 {
-	type r = F();
+	type r = product();
 	for (;;)
 	{
-		if      (c == '+') { next(); r += F(); }
-		else if (c == '-') { next(); r -= F(); }
+		if      (c == '+') { next(); r += product(); }
+		else if (c == '-') { next(); r -= product(); }
 		else break;
 	}
 	return r;
 }
 
-static type evaluate(const char *s)
+static type comparison(void)
 {
-	type r;
-	buf = p = s;
-	next();
-	r = E();
-	if (c != 0) fail("syntax error");
-	return r;
-}
+	type l = sum();
 
-static void print(type x)
-{
-	if (isnan(x))      { puts("nan"); return; }
-	if (isinf(x))      { puts(x > 0 ? "inf" : "-inf"); return; }
-	if (x == 0)        { puts("0"); return; }   /* also hides -0 */
-	if (x == floor(x) && fabs(x) < 1e18) printf("%.0f\n", x);
-	else printf("%.15g\n", x);  /* 15 digits hides 0.1+0.2 noise */
-}
-
-int main(int argc, char **argv)
-{
-	size_t len = 0;
-	char *s, line[4096];
-	int i;
-
-	if (argc >= 2)
+	if (c == '<' || c == '>')
 	{
-		/* join all arguments with spaces: e 2 + 3 */
-		for (i = 1; i < argc; i++) len += strlen(argv[i]) + 1;
-		s = malloc(len + 1);
-		if (!s) return 1;
-		s[0] = 0;
-		for (i = 1; i < argc; i++) { if (i > 1) strcat(s, " "); strcat(s, argv[i]); }
-		print(evaluate(s));
-		free(s);
-		return 0;
+		char op = c;
+		int eq = *p == '=';
+		type r;
+		if (eq) p++;
+		next();
+		r = sum();
+		if (op == '<') return eq ? l <= r : l < r;
+		return eq ? l >= r : l > r;
 	}
-
-	/* no arguments: read expressions line by line (REPL or pipe) */
-	interactive = 1;
-	if (isatty(0)) fputs("> ", stdout);
-	while (fgets(line, sizeof line, stdin))
+	if (c == '=')
 	{
-		line[strcspn(line, "\r\n")] = 0;
-		if (line[0] && !setjmp(on_error))
+		if (*p != '=') fail("use == to compare");
+		p++;
+		next();
+		return l == sum();
+	}
+	if (c == '!' && *p == '=')
+	{
+		p++;
+		next();
+		return l != sum();
+	}
+	return l;
+}
+
+static type statement(int *assigned)
+{
+	*assigned = 0;
+	if (isalpha((unsigned char)c))
+	{
+		const char *start = cpos, *q = cpos, *t;
+		while (isalnum((unsigned char)*q) || *q == '_') q++;
+		t = q;
+		while (*t == ' ' || *t == '\t') t++;
+		if (*t == '=' && t[1] != '=')
 		{
-			ans = evaluate(line);
-			print(ans);
+			char nm[32];
+			size_t len = (size_t)(q - start);
+			type v;
+			int i;
+
+			if (len > 31) fail("name too long");
+			memcpy(nm, start, len);
+			nm[len] = 0;
+			if (!strcmp(nm, "ans") || find_const(nm) >= 0 || find_func(nm))
+				fail_at(start, "cannot assign to a built-in name");
+			p = t + 1;
+			next();
+			v = comparison();
+			if ((i = find_var(nm)) < 0)
+			{
+				if (nvars == E_MAXVARS) fail_at(start, "too many variables");
+				i = nvars++;
+				strcpy(vars[i].name, nm);
+			}
+			vars[i].value = v;
+			*assigned = 1;
+			return v;
 		}
-		if (isatty(0)) fputs("> ", stdout);
 	}
+	return comparison();
+}
+
+/* ------------------------------------------------------------------ */
+/* output                                                             */
+
+static int format_base(char *out, size_t n, type x)
+{
+	const char *prefix = opt.base == 16 ? "0x" : opt.base == 2 ? "0b" : "0o";
+	int g = opt.base == 8 ? 3 : 4, k = 0, count = 0;
+	char sep = opt.sep ? opt.sep : '_', tmp[160];
+	unsigned long long u, base = (unsigned long long)opt.base;
+	type ax = fabs(x);
+
+	if (!is_int(x)) { warning = "result is not an integer, shown in decimal"; return 0; }
+	if (fabs(x) >= E_TWO64) { warning = "result too large for that base, shown in decimal"; return 0; }
+
+	u = (unsigned long long)ax;
+	do
+	{
+		if (opt.group && count && count % g == 0) tmp[k++] = sep;
+		tmp[k++] = "0123456789abcdef"[u % base];
+		u /= base;
+		count++;
+	}
+	while (u);
+
+	snprintf(out, n, "%s%s", x < 0 ? "-" : "", prefix);
+	while (k && strlen(out) + 1 < n)
+	{
+		size_t l = strlen(out);
+		out[l] = tmp[--k];
+		out[l + 1] = 0;
+	}
+	return 1;
+}
+
+static void group_digits(char *s, size_t n, char sep)
+{
+	char out[512], *start, *end;
+	size_t o = 0;
+	int ndig, i;
+
+	if (strpbrk(s, "eni")) return;          /* exponent, nan, inf */
+	start = s + (*s == '-');
+	for (end = start; isdigit((unsigned char)*end); end++) ;
+	ndig = (int)(end - start);
+	if (ndig <= 3) return;
+
+	if (*s == '-') out[o++] = '-';
+	for (i = 0; i < ndig; i++)
+	{
+		if (i && (ndig - i) % 3 == 0) out[o++] = sep;
+		out[o++] = start[i];
+	}
+	snprintf(out + o, sizeof out - o, "%s", end);
+	snprintf(s, n, "%s", out);
+}
+
+static void format_value(char *out, size_t n, type x)
+{
+	if (isnan(x)) { snprintf(out, n, "nan"); return; }
+	if (isinf(x)) { snprintf(out, n, x > 0 ? "inf" : "-inf"); return; }
+	if (opt.base != 10 && format_base(out, n, x)) return;
+
+	if (opt.sci)           snprintf(out, n, "%.*e", opt.prec < 0 ? 14 : opt.prec, x);
+	else if (opt.prec >= 0) snprintf(out, n, "%.*f", opt.prec, x);
+	else if (x == floor(x) && fabs(x) < 1e18) snprintf(out, n, "%.0f", x);
+	else                   snprintf(out, n, "%.15g", x);  /* hides 0.1+0.2 noise */
+
+	if (out[0] == '-' && strtod(out, NULL) == 0) memmove(out, out + 1, strlen(out));
+	if (opt.group && !opt.sci) group_digits(out, n, opt.sep ? opt.sep : ',');
+}
+
+/* ------------------------------------------------------------------ */
+/* driver                                                             */
+
+/* Evaluate a ';'-separated program. Results of statements that are not
+   assignments go to out (if any); a program of only assignments prints
+   its last value. Returns 0, or 1 after printing an error to err. */
+static int run_program(const char *s, FILE *out, FILE *err, type *last, int *nonfinite)
+{
+	static type results[E_MAXSTMTS];
+	static int nresults, nstmts;
+	char text[512];
+	int assigned, i;
+	type v;
+
+	buf = p = s;
+	nvars = 0;
+	ans = 0;
+	warning = NULL;
+	nresults = nstmts = 0;
+	*nonfinite = 0;
+	*last = 0;
+
+	if (setjmp(on_error))
+	{
+		if (err)
+		{
+			fprintf(err, "%s\n", buf);
+			/* "message ---^" if it fits left of the column, else "^--- message" */
+			int left = err_col - (int)strlen(err_msg) - 4;
+			if (left >= 0) fprintf(err, "%*s%s ---^\n", left, "", err_msg);
+			else           fprintf(err, "%*s^--- %s\n", err_col, "", err_msg);
+		}
+		return 1;
+	}
+
+	next();
+	for (;;)
+	{
+		while (c == ';') next();
+		if (!c) break;
+		if (nstmts == E_MAXSTMTS) fail("too many statements");
+		v = statement(&assigned);
+		if (c != ';' && c != 0)
+			fail(c == ')' || c == ']' ? "unbalanced bracket" : "syntax error");
+		nstmts++;
+		ans = *last = v;
+		if (!assigned) results[nresults++] = v;
+	}
+	if (!nstmts) fail("empty expression");
+	if (!nresults) results[nresults++] = *last;
+
+	for (i = 0; i < nresults; i++)
+	{
+		if (!isfinite(results[i])) *nonfinite = 1;
+		if (out)
+		{
+			format_value(text, sizeof text, results[i]);
+			fprintf(out, "%s\n", text);
+		}
+	}
+	if (warning && err && out) fprintf(err, "e: %s\n", warning);
 	return 0;
 }
+
+static void usage(FILE *f)
+{
+	fprintf(f, "usage: e [-xbosdt] [-p N] [-g[C]] expression ...\n"
+	           "       e -h    for operators, functions and options\n");
+}
+
+static void help(FILE *f)
+{
+	const struct func *fn;
+	int i;
+
+	fprintf(f, "e %s - command-line expression evaluator\n\n", E_VERSION);
+	usage(f);
+	fprintf(f, "\noptions (each a separate argument; -x -b -o -s -d -t may be combined):\n"
+	           "  -x -b -o  print integers in hex, binary, octal\n"
+	           "  -s        scientific notation\n"
+	           "  -p N      N decimal places (fixed, or in scientific notation)\n"
+	           "  -g[C]     group digits with C (default ',' decimal, '_' other bases)\n"
+	           "  -d        trigonometric functions use degrees\n"
+	           "  -t        print nothing; exit 0 if result non-zero, 1 if zero, 2 on error\n"
+	           "  -h        this help\n"
+	           "  --        end of options\n"
+	           "\noperators, lowest precedence first:\n"
+	           "  ;  separates statements      name = value  assigns a variable\n"
+	           "  < <= > >= == !=  (1 or 0)    + -    * / %% (fmod), implicit 2pi\n"
+	           "  unary - +                    ^ or ** (right-assoc.)    ! factorial\n"
+	           "  ( ) or [ ] for grouping and function arguments, ',' between arguments\n"
+	           "\nnumbers: 42  .5  1e-3  0xff  0x1p4  0b1011  0o17  1_000_000\n"
+	           "suffixes: k M G T P E (x1000^n), Ki Mi Gi Ti Pi Ei (x1024^n), optional B\n"
+	           "\nconstants:");
+	for (i = 0; consts[i].name; i++) fprintf(f, " %s", consts[i].name);
+	fprintf(f, " ans (previous statement)\n\nfunctions:\n");
+	for (fn = funcs; fn->name; fn++)
+	{
+		char sig[32];
+		snprintf(sig, sizeof sig, "%s(%s)", fn->name, fn->args);
+		fprintf(f, "  %-16s %s\n", sig, fn->help);
+	}
+}
+
+static int all_digits(const char *s)
+{
+	if (!*s) return 0;
+	for (; *s; s++) if (!isdigit((unsigned char)*s)) return 0;
+	return 1;
+}
+
+static int e_run(int argc, char **argv, FILE *out, FILE *err)
+{
+	size_t len = 0;
+	char *s;
+	int i, j, status, nonfinite;
+	type last;
+
+	reset_options();
+
+	/* options are recognised only if the whole argument is an option,
+	   so "-5+3", "-pi" and "-sin 1" are expressions */
+	for (i = 1; i < argc; i++)
+	{
+		const char *a = argv[i];
+		if (a[0] != '-' || !a[1]) break;
+		if (!strcmp(a, "--")) { i++; break; }
+		if (!strcmp(a, "--help")) { help(out); return 0; }
+		if (!strcmp(a, "--version")) { fprintf(out, "e %s\n", E_VERSION); return 0; }
+
+		if (a[1] == 'p' && (!a[2] || all_digits(a + 2)))
+		{
+			const char *num = a[2] ? a + 2 : (i + 1 < argc ? argv[++i] : "");
+			if (!all_digits(num) || atoi(num) > 40)
+			{
+				fprintf(err, "e: -p needs a number of decimal places from 0 to 40\n");
+				return 1;
+			}
+			opt.prec = atoi(num);
+			continue;
+		}
+		if (a[1] == 'g' && (!a[2] || (!a[3] && !isalnum((unsigned char)a[2]))))
+		{
+			opt.group = 1;
+			opt.sep = a[2];
+			continue;
+		}
+		if (strspn(a + 1, "xbosdth") != strlen(a + 1)) break;
+
+		for (j = 1; a[j]; j++)
+			switch (a[j])
+			{
+				case 'x': opt.base = 16; break;
+				case 'b': opt.base = 2;  break;
+				case 'o': opt.base = 8;  break;
+				case 's': opt.sci = 1;   break;
+				case 'd': opt.degrees = 1; break;
+				case 't': opt.test = 1;  break;
+				case 'h': help(out); return 0;
+				default: break;
+			}
+	}
+
+	if (i >= argc) { usage(err); return 1; }
+
+	/* join the remaining arguments with spaces: e 2 + 3 */
+	for (j = i; j < argc; j++) len += strlen(argv[j]) + 1;
+	if (!(s = malloc(len + 1))) return 1;
+	s[0] = 0;
+	for (j = i; j < argc; j++)
+	{
+		if (j > i) strcat(s, " ");
+		strcat(s, argv[j]);
+	}
+
+	status = run_program(s, opt.test ? NULL : out, err, &last, &nonfinite);
+	free(s);
+
+	if (opt.test) return status || isnan(last) ? 2 : last != 0 ? 0 : 1;
+	if (status) return 1;
+	return nonfinite ? 2 : 0;
+}
+
+#ifndef E_TEST
+int main(int argc, char **argv)
+{
+	return e_run(argc, argv, stdout, stderr);
+}
+#endif

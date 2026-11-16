@@ -1,0 +1,600 @@
+.\" Man page for e, the command-line expression evaluator.
+.\" View without installing:  man ./e.1
+.TH E 1 "2026-11-16" "e 0.03" "User Commands"
+.SH NAME
+e \- tiny command-line expression evaluator
+.SH SYNOPSIS
+.B e
+.RB [ \-xbosdt ]
+.RB [ \-p
+.IR N ]
+.RB [ \-g [\fIC\fR]]
+.RB [ \-\- ]
+.I expression
+\&...
+.br
+.B e \-h
+.SH DESCRIPTION
+.B e
+evaluates an arithmetic expression given on the command line and prints
+the result.
+All arguments after the options are joined with spaces, so
+.B e 2 + 3
+and
+.B e 2+3
+are the same.
+.PP
+Calculations use IEEE double precision (about 15\(en16 significant
+digits).
+By default results are printed with up to 15 significant digits, which
+hides the small binary rounding errors of decimal fractions.
+Whole numbers below 10^18 are printed in full.
+.PP
+An expression may contain several statements separated by
+.BR ; .
+Each statement that is not an assignment prints one line.
+If all statements are assignments, the last value is printed.
+.SH OPTIONS
+Each option must be a separate argument.
+.BR \-x ,
+.BR \-b ,
+.BR \-o ,
+.BR \-s ,
+.B \-d
+and
+.B \-t
+may be combined, as in
+.BR \-xd .
+An argument is an option only if all of it is an option, so
+.BR \-5+3 ,
+.B \-pi
+and
+.B \-sin 1
+are expressions.
+.TP
+.B \-x
+Print the result in hexadecimal, for example
+.BR 0xff .
+.TP
+.B \-b
+Print the result in binary, for example
+.BR 0b1010 .
+.TP
+.B \-o
+Print the result in octal, for example
+.BR 0o755 .
+.IP
+With
+.BR \-x ,
+.B \-b
+and
+.BR \-o ,
+a result that is not a whole number, or is 2^64 or larger, is printed in
+decimal with a warning on standard error.
+Negative numbers get a minus sign, for example
+.BR \-0xff .
+If more than one of these is given, the last one wins.
+.TP
+.B \-s
+Print in scientific notation, 15 significant digits unless
+.B \-p
+is given.
+.TP
+.BI \-p " N"
+Print exactly
+.I N
+decimal places (0 to 40).
+With
+.BR \-s ,
+.I N
+digits after the decimal point of the mantissa.
+.B \-p2
+is the same as
+.BR "\-p 2" .
+.TP
+.BR \-g [\fIC\fR]
+Group digits.
+Decimal numbers are grouped in threes with
+.I C
+(default
+.BR , );
+hexadecimal and binary in fours and octal in threes, with
+.I C
+(default
+.BR _ ).
+.I C
+may be any character that is not a letter or digit, for example
+.BR \-g. ,
+.B \-g\(aq
+or
+.BR "\(dq\-g \(dq" .
+Only the integer part is grouped; the decimal point is always
+.BR . .
+.TP
+.B \-d
+Trigonometric functions use degrees instead of radians:
+.BR sin ,
+.B cos
+and
+.B tan
+take degrees, and
+.BR asin ,
+.BR acos ,
+.B atan
+and
+.B atan2
+return degrees.
+Sine and cosine are exact at multiples of 30\(de, tangent at multiples
+of 45\(de, so
+.B e \-d cos 90
+prints 0, not 6.1e\-17.
+.TP
+.B \-t
+Test mode.
+Print nothing and set the exit status from the result of the last
+statement: 0 if it is not zero, 1 if it is zero, 2 if it is
+.B nan
+or there was an error.
+Meant for shell scripts, together with the comparison operators.
+.TP
+.BR \-h ", " \-\-help
+List options, operators, constants and all functions.
+.TP
+.B \-\-version
+Print the version.
+.TP
+.B \-\-
+End of options; everything after it is the expression.
+.SH EXPRESSIONS
+.SS Numbers
+.nf
+.RS
+42  3.25  .5  5.        decimal
+1e\-3  2.5E+2              exponent
+0xff  0x1p4               hexadecimal, hexadecimal float
+0b1011                    binary
+0o755                     octal
+1_000_000  0xdead_beef    underscores are ignored
+.RE
+.fi
+.PP
+A leading zero does not mean octal:
+.B 010
+is ten.
+Use
+.BR 0o10 .
+.SS Size suffixes
+A suffix directly after a number multiplies it:
+.BR k " or " K
+(10^3),
+.B M
+(10^6),
+.B G
+(10^9),
+.B T
+(10^12),
+.B P
+(10^15),
+.B E
+(10^18).
+With
+.B i
+they are powers of 1024:
+.BR Ki ,
+.BR Mi ,
+.BR Gi ,
+.BR Ti ,
+.BR Pi ,
+.BR Ei .
+A trailing
+.B B
+is allowed and ignored:
+.BR 4GB ,
+.BR 1KiB .
+The suffix must touch the number and must not be followed by a letter or
+digit.
+.SS Operators
+From lowest to highest precedence:
+.TP 14
+.B ;
+separates statements
+.TP
+.IB name " = " value
+assigns a variable (only at the start of a statement)
+.TP
+.B "< <= > >= == !="
+comparison, gives 1 or 0; only one per expression
+.TP
+.B "+ \-"
+addition, subtraction
+.TP
+.B "* / %"
+multiplication, division, remainder (C
+.BR fmod :
+the result has the sign of the left operand).
+Implicit multiplication has the same precedence:
+.BR 2pi ,
+.BR 3(4+1) ,
+.BR "2 sqrt 16" .
+.TP
+.B "\- +"
+unary minus and plus
+.TP
+.BR "^" " or " "**"
+power, right-associative: 2^3^2 is 512, \-2^2 is \-4, 2^\-1 is 0.5
+.TP
+.B !
+factorial, also for non-integers through the gamma function: 0.5! is
+\(sr\(*p/2.
+.B 3!!
+is (3!)! = 720, not a double factorial.
+.TP
+.B "( ) [ ]"
+grouping and function arguments; square brackets need no quoting in
+.BR bash .
+.SS Constants and variables
+.BR pi ,
+.BR e ,
+.B tau
+(2\(*p),
+.B phi
+(golden ratio),
+.BR inf ,
+.BR nan ,
+and
+.BR ans ,
+the value of the previous statement.
+.PP
+Variable names start with a letter and may contain letters, digits and
+underscores, up to 31 characters.
+Names are case-sensitive.
+Variables exist only during one run of
+.BR e ;
+built-in names cannot be assigned.
+.SS Functions
+A function takes its arguments in brackets, separated by commas, as in
+.BR atan2(1,2) .
+A function with one argument can also be written without brackets:
+.BR "sqrt 16" ,
+.BR "sin \-1" ,
+.BR "deg atan 1" .
+The argument then includes a following
+.B ^
+and
+.B !
+but stops at
+.BR * ,
+.BR / ,
+.B +
+and
+.BR \- :
+.B sqrt 4^2
+is 4 and
+.B sqrt 2*2
+is 2.83.
+.PP
+.nf
+.RS
+abs(x) fabs(x)     absolute value
+sgn(x)             sign: \-1, 0 or 1
+floor ceil trunc   rounding to an integer
+round(x[,n])       half away from zero, to n decimals (n < 0 allowed)
+sqrt cbrt exp      roots and e^x
+ln(x)              natural logarithm
+log(x) log10(x)    base\-10 logarithm
+log2(x)            base\-2 logarithm
+logb(b,x)          logarithm of x to base b
+pow(x,y)           same as x^y
+hypot(x,y)         sqrt(x^2+y^2) without overflow
+sin cos tan        trigonometry (radians, or degrees with \-d)
+asin acos atan     inverse trigonometry
+atan2(y,x)         angle of the point (x,y), all four quadrants
+sinh cosh tanh asinh acosh atanh   hyperbolic functions
+deg(x) rad(x)      radians to degrees and back (not affected by \-d)
+gamma(x)           gamma function
+ncr(n,k) npr(n,k)  combinations, permutations
+gcd(a,b) lcm(a,b)  greatest common divisor, least common multiple
+min max sum        of any number of arguments (up to 64)
+mean avg median    of any number of arguments
+stddev(x,...)      sample standard deviation (divides by n\-1)
+and or xor         bitwise, two or more arguments
+shl(x,n) shr(x,n)  shift by n bits, 0 to 63
+.RE
+.fi
+.SH EXAMPLES
+Everyday arithmetic; quote the expression if it contains
+.BR "* ( ) ; < > !" :
+.PP
+.nf
+.RS
+$ e 2^10
+1024
+$ e \(aq3*log(pi+10!)\(aq
+19.6792902265865
+$ e 365.25*24*3600            # seconds per year
+31557600
+.RE
+.fi
+.PP
+Money: net price from a gross price with 19% VAT, and compound interest.
+.B \-p2
+fixes two decimals:
+.PP
+.nf
+.RS
+$ e \-p2 59.90/1.19
+50.34
+$ e \-p2 \(aqp=10000; r=0.03; n=10; p*(1+r)^n\(aq
+13439.16
+.RE
+.fi
+.PP
+Data sizes and rates: how many seconds of 128 kbit/s audio fit into
+700 MiB, and how long copying 1 TiB at 100 MB/s takes:
+.PP
+.nf
+.RS
+$ e 700Mi/128k
+5734.4
+$ e \(aq1Ti / 100M\(aq
+10995.11627776
+$ e \-g 2^40
+1,099,511,627,776
+.RE
+.fi
+.PP
+Programming: number bases, masks and permission bits:
+.PP
+.nf
+.RS
+$ e 0x7fff
+32767
+$ e \-x \(aqand(0xdeadbeef, 0xffff)\(aq
+0xbeef
+$ e \-o \(aqor(0o644, 0o111)\(aq
+0o755
+$ e \-b \-g \(aqor(shl(1,7), 5)\(aq
+0b1000_0101
+.RE
+.fi
+.PP
+Geometry in degrees: the height of a tree seen at 35\(de from 10 m away,
+and the angle of a 3\-4\-5 triangle:
+.PP
+.nf
+.RS
+$ e \-d \(aq10*tan 35\(aq
+7.0020753820971
+$ e \-d \(aqatan2(3,4)\(aq
+36.869897645844
+.RE
+.fi
+.PP
+Variables, and several results at once:
+.PP
+.nf
+.RS
+$ e \(aqr=0.15; pi r^2\(aq
+0.0706858347057703
+$ e \(aqmean(12.1, 11.8, 12.4); stddev(12.1, 11.8, 12.4)\(aq
+12.1
+0.3
+.RE
+.fi
+.PP
+Combinatorics and science: the chance of 6 out of 49, and scientific
+notation:
+.PP
+.nf
+.RS
+$ e \(aqncr(49,6)\(aq
+13983816
+$ e \-s \-p3 \(aq6.02214076e23 * 2\(aq
+1.204e+24
+.RE
+.fi
+.PP
+Shell scripts: compute a value, or test a condition with
+.BR \-t :
+.PP
+.nf
+.RS
+mb=$(e \-p0 "$bytes / 1Mi")
+if e \-t "$load > 4"; then echo "busy"; fi
+.RE
+.fi
+.SH EXIT STATUS
+.TP
+.B 0
+success
+.TP
+.B 1
+syntax error, unknown name, bad option or other error; a message with a
+caret marking the position goes to standard error and nothing is printed
+.TP
+.B 2
+a printed result is
+.BR inf ,
+.B \-inf
+or
+.BR nan .
+.PP
+With
+.B \-t
+the meaning is different; see there.
+.SH CAVEATS
+.SS Floating point
+.IP \(bu 2
+Numbers are binary doubles.
+.B 0.1+0.2
+prints 0.3 because only 15 digits are shown, but
+.B 0.1+0.2==0.3
+is 0.
+.B e \-p19 0.1+0.2
+shows the real value, 0.3000000000000000444.
+.IP \(bu
+Whole numbers are exact only up to 2^53 = 9007199254740992.
+.B 1e16+1
+prints 10000000000000000, and
+.B 123456789012345678
+prints 123456789012345680.
+.IP \(bu
+.B round(1.005,2)
+is 1, not 1.01: 1.005 is stored as 1.00499999...
+.IP \(bu
+In radians,
+.B sin pi
+is about 1.2e\-16 and
+.B tan(pi/2)
+is about 1.6e16, because \(*p itself is rounded.
+Use
+.B \-d
+when exact angles matter.
+In degree mode
+.B tan 90
+is
+.BR inf .
+.IP \(bu
+Results beyond about 1.8e308 become
+.BR inf ;
+.B 171!
+and
+.B 1e309
+are
+.BR inf .
+.IP \(bu
+A negative number raised to a fractional power is
+.BR nan :
+.B (\-8)^(1/3)
+and
+.B pow(\-8,1/3)
+are
+.BR nan .
+Use
+.BR cbrt(\-8) .
+.IP \(bu
+With
+.BR \-p ,
+large numbers show their exact binary value:
+.B e \-p0 1e23
+prints 99999999999999991611392.
+.SS Bit functions
+.IP \(bu 2
+.BR and ,
+.BR or ,
+.BR xor ,
+.B shl
+and
+.B shr
+work on whole numbers from 0 to 2^64\-1 and stop with an error
+otherwise; negative numbers are not allowed.
+.IP \(bu
+Their results are exact only below 2^53.
+.B 0xffffffffffffffff
+rounds to 2^64 and is therefore rejected, and
+.B or(2^53,1)
+gives 2^53.
+.IP \(bu
+.B shl
+wraps around modulo 2^64:
+.B shl(3,63)
+is 2^63.
+.SS Parsing
+.IP \(bu 2
+Implicit multiplication binds like
+.BR * ,
+so
+.B 4/2(1+1)
+is (4/2)*2 = 4, not 1.
+.IP \(bu
+Two numbers next to each other are an error:
+.B 2 3
+is not 6.
+.IP \(bu
+Size suffixes win over variables and constants:
+.B 2k
+is 2000 even if a variable
+.B k
+exists (write
+.BR "2 k" " or " 2*k ),
+.B 1E
+is 10^18, and
+.B 2Pi
+is 2\(mu1024^5, not 2\(*p.
+Lower-case
+.B e
+is always the constant:
+.B 2e
+is 2\(mue.
+.IP \(bu
+Names are case-sensitive:
+.B Pi
+and
+.B PI
+are unknown.
+.IP \(bu
+.B 3!=6
+is a comparison (3 is not 6, so 1).
+.B 3!==6
+is the factorial compared with 6 (also 1).
+Write
+.B (3!)
+to be clear.
+.IP \(bu
+Only one comparison per expression:
+.B 1<2<3
+is an error.
+Comparisons cannot be chained, and neither can assignments.
+.IP \(bu
+.B \-p
+consumes the next argument:
+.B e \-p 2 3
+prints 3.00.
+.IP \(bu
+Numbers may be at most 511 characters long, names 31 characters,
+function calls 64 arguments, a run 64 variables and 256 statements.
+.SS Shell
+.IP \(bu 2
+.BR * ,
+.BR ( ,
+.BR ) ,
+.BR ; ,
+.BR < ,
+.B >
+and spaces are special to the shell; put the expression in single
+quotes.
+In
+.B bash
+an unquoted
+.B !
+or one inside double quotes triggers history expansion.
+.IP \(bu
+In
+.B zsh
+(the default shell on macOS),
+.B [
+and
+.B ]
+are glob characters too, so
+.B e 5*log[2+3]
+fails with \(lqno matches found\(rq.
+Add
+.B alias e=\(aqnoglob e\(aq
+to
+.I ~/.zshrc
+to use
+.B e
+without quotes.
+.SH HISTORY
+The original
+.B e
+was written by Apostolos Dimitromanolakis and released under the GPL\-2;
+its last known version is 0.02718.
+It was later extended for macOS and reviewed by Google Gemini.
+In November 2026 Claude (Anthropic) rewrote it, adding the features
+described here, unit tests and this manual.
+.SH SEE ALSO
+.BR bc (1),
+.BR dc (1),
+.BR expr (1),
+.BR units (1)
