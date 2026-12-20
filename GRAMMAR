@@ -1,33 +1,68 @@
+Grammar of e 0.02718281
 
+Each symbol in lower case is a function of the same name in e.c, except
+program, which is the loop in run_program(), and left_par/right_par.
+program is the start symbol. Spaces and tabs between symbols are ignored.
 
-If you can read this then you can understand the code, as every symbol is a
-function in the source. Of course S is the starting symbol.
+program    -> statement
+program    -> program ';' statement        (empty statements are allowed)
 
+statement  -> variable '=' comparison
+statement  -> comparison
 
-S -> E
+comparison -> sum
+comparison -> sum '<'  sum
+comparison -> sum '<=' sum
+comparison -> sum '>'  sum
+comparison -> sum '>=' sum
+comparison -> sum '==' sum
+comparison -> sum '!=' sum
 
-E -> F
-E -> E '+' F
-E -> E '-' F
+sum        -> product
+sum        -> sum '+' product
+sum        -> sum '-' product
 
-F -> G
-F -> F '*' G
-F -> F '/' G
-F -> F '%' G
+product    -> unary
+product    -> product '*' unary
+product    -> product '/' unary
+product    -> product '%' unary
+product    -> product power                (implicit multiplication, when
+                                            power starts with a bracket or
+                                            a letter: 2pi, 3(4+1))
 
-G -> H
-G -> H '^' G
+unary      -> power
+unary      -> '-' unary
+unary      -> '+' unary
 
-H -> term
-H -> term '!'
+power      -> postfix
+power      -> postfix '^'  unary
+power      -> postfix '**' unary
 
-term -> left_par E right_par
-term -> constant
-term -> function
+postfix    -> primary
+postfix    -> postfix '!'
 
-left_par  -> '('
-left_par  -> '['
+primary    -> number
+primary    -> left_par comparison right_par
+primary    -> name
 
-right_par -> ')'
-right_par -> ']'
+name       -> constant                     (pi e tau phi inf nan ans)
+name       -> variable
+name       -> function arglist
+name       -> function unary               (sqrt 16)
+name       -> function digits              (sqrt16)
 
+arglist    -> left_par comparison right_par
+arglist    -> left_par comparison ',' ... ',' comparison right_par
+
+number     -> decimal [suffix]             (42  .5  1e-3  1_000)
+number     -> '0x' hex [suffix]            (0xff  0x1p4)
+number     -> '0b' binary [suffix]         (0b1011)
+number     -> '0o' octal [suffix]          (0o755)
+
+suffix     -> k K M G T P E  [i]  [B]      (x1000^n, with i x1024^n)
+
+left_par   -> '('
+left_par   -> '['
+
+right_par  -> ')'                          (must match its left_par)
+right_par  -> ']'

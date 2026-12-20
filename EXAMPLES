@@ -1,20 +1,215 @@
 #!/bin/sh
+# Examples for e 0.02718281: sh EXAMPLES runs them all.
+# Each command is followed by its result as a comment; set -v below
+# prints every line before it runs, so you see command, expected
+# and actual result together.
+# Expressions with * ( ) ; < > ! or spaces are in single quotes.
 
-e e
+set -v
 
-e 1+1
+# ----------------------------------------------------------------------
+# Arithmetic and precedence
 
-e 'log((5+3)!)'
+e '1+2*3'                                    # 7
+e '(1+2)*3'                                  # 9
+e 7/2                                        # 3.5
+e 7%3                                        # 1   remainder
+e 2^3^2                                      # 512   right to left: 2^(3^2)
+e '2**10'                                    # 1024   ** works like ^
+e -2^2                                       # -4   minus applies after ^
+e '(-2)^2'                                   # 4
+e 2^-1                                       # 0.5
+e '10!'                                      # 3628800
+e '0.5!'                                     # 0.886226925452758   non-integers via the gamma function
+e '3!!'                                      # 720   (3!)!, not a double factorial
 
-e log[15!]
+# ----------------------------------------------------------------------
+# The original 2001 examples that still give the same result
 
-e 1/2+1/3+1/6
+e e                                          # 2.71828182845905
+e 1+1                                        # 2
+e 1/2+1/3+1/6                                # 1
+e sin[asin[0.4]]                             # 0.4
+e e^ln[pi]                                   # 3.14159265358979
+e 2^64                                       # 18446744073709551616
 
-e e!
+# ----------------------------------------------------------------------
+# Logarithms (log is base 10; the 2001 original used base 2)
 
-e sin[asin[0.4]]
+e 'log((5+3)!)'                              # 4.60552052343747
+e 'log2((5+3)!)'                             # 15.2992080183873   what the original printed
+e 'ln e'                                     # 1
+e 'log 1000'                                 # 3
+e 'logb(3,81)'                               # 4   any base
+e 'log2 1Gi'                                 # 30
 
-e e^ln[pi]
+# ----------------------------------------------------------------------
+# Square brackets instead of parentheses (no quotes needed in bash)
 
-e 2^64
+e '5*log[2+3]'                               # 3.49485002168009
+e 'sqrt[2]*sqrt[8]'                          # 4
+e 2^[1+2]                                    # 8
 
+# ----------------------------------------------------------------------
+# Functions without brackets, and implicit multiplication
+
+e sqrt 16                                    # 4   arguments are joined: sqrt 16
+e sqrt16                                     # 4   as in the original
+e 'sqrt 4^2'                                 # 4   the argument includes ^
+e 'sqrt 2*2'                                 # 2.82842712474619   but stops at *
+e 'abs -3 + 1'                               # 4
+e 'deg atan 1'                               # 45
+e 2pi                                        # 6.28318530717959
+e '3(4+1)'                                   # 15
+e '2 sqrt 16'                                # 8
+
+# ----------------------------------------------------------------------
+# Constants
+
+e pi                                         # 3.14159265358979
+e tau                                        # 6.28318530717959   2 pi
+e phi                                        # 1.61803398874989   golden ratio
+e 355/113-pi                                 # 2.66764189404967e-07   a famous approximation
+
+# ----------------------------------------------------------------------
+# Money
+
+e -p2 59.90/1.19                             # 50.34   net price from gross, 19% VAT
+e -p2 '50.34*1.19'                           # 59.90   and back
+e -p1 '(125-100)/100*100'                    # 25.0   percent change
+e -p2 'p=10000; r=0.03; n=10; p*(1+r)^n'     # 13439.16   compound interest
+e -p2 'P=200000; r=0.035/12; n=25*12; P*r/(1-(1+r)^-n)' # 1001.25   monthly loan payment
+e -p1 'ln 2/ln 1.07'                         # 10.2   years to double at 7%
+e -p3 '2.49/750*1000'                        # 3.320   price per litre
+
+# ----------------------------------------------------------------------
+# Time
+
+e '365.25*24*3600'                           # 31557600   seconds per year
+e -p2 10000/3600                             # 2.78   hours in 10000 seconds
+e '(17*60+45)-(9*60+15)'                     # 510   minutes from 9:15 to 17:45
+e 't=(17*60+45)-(9*60+15); t/60'             # 8.5   in hours
+
+# ----------------------------------------------------------------------
+# Data sizes and transfer rates
+
+e 700Mi/128k                                 # 5734.4   seconds of 128 kbit/s audio on a 700 MiB CD
+e '1Ti / 100M'                               # 10995.11627776   seconds to copy 1 TiB at 100 MB/s
+e -p2 4.7G/1Gi                               # 4.38   a 4.7 GB DVD in GiB
+e 100M/8                                     # 12500000   100 Mbit/s in bytes per second
+e -g 4Gi                                     # 4,294,967,296
+e -p0 1500000000/1Mi                         # 1431   bytes to MiB
+e 2^32                                       # 4294967296
+
+# ----------------------------------------------------------------------
+# Number bases and bits
+
+e 0xff                                       # 255
+e 0b1011                                     # 11
+e 0o755                                      # 493
+e 0x7fff_ffff                                # 2147483647   underscores are ignored
+e -x 255                                     # 0xff
+e -b 10                                      # 0b1010
+e -o 493                                     # 0o755
+e -x -g 0xdeadbeef                           # 0xdead_beef
+e -b -g 'shl(1,12)-1'                        # 0b1111_1111_1111   twelve one bits
+e -x 'and(0xdeadbeef, 0xffff)'               # 0xbeef   mask
+e -x 'shr(0xff00, 8)'                        # 0xff
+e -x 'xor(0xff, 0x0f)'                       # 0xf0
+e -o 'or(0o644, 0o111)'                      # 0o755   add execute permission
+e -x '2^32-2^(32-24)'                        # 0xffffff00   netmask of a /24
+e '2^(32-22)-2'                              # 1022   hosts in a /22
+
+# ----------------------------------------------------------------------
+# Geometry (-d: degrees)
+
+e -d 'sin 30'                                # 0.5
+e -d 'cos 90'                                # 0   exactly 0 in degree mode
+e -d '10*tan 35'                             # 7.0020753820971   tree height seen at 35 degrees from 10 m
+e -d 'atan2(3,4)'                            # 36.869897645844   angle in a 3-4-5 triangle
+e 'hypot(3,4)'                               # 5
+e 'hypot(4-1, 6-2)'                          # 5   distance from (1,2) to (4,6)
+e 'r=0.15; pi r^2'                           # 0.0706858347057703   circle area
+e '4/3*pi*2^3'                               # 33.5103216382911   sphere volume
+e 'deg(pi/2)'                                # 90
+e 'rad 180'                                  # 3.14159265358979
+
+# ----------------------------------------------------------------------
+# Science
+
+e -s -p3 '6.02214076e23 * 2'                 # 1.204e+24
+e -s -p4 '299792458*365.25*86400'            # 9.4607e+15   metres in a light year
+e -p2 '6.674e-11*5.972e24/6.371e6^2'         # 9.82   gravity at the Earth's surface
+e -p1 '(98.6-32)*5/9'                        # 37.0   Fahrenheit to Celsius
+e '37*9/5+32'                                # 98.6   and back
+
+# ----------------------------------------------------------------------
+# Statistics
+
+e 'mean(12.1, 11.8, 12.4)'                   # 12.1
+e 'median(3, 1, 4, 1, 5)'                    # 3
+e 'stddev(2, 4, 4, 4, 5, 5, 7, 9)'           # 2.1380899352994   sample standard deviation
+e 'sum(1,2,3,4,5,6,7,8,9,10)'                # 55
+e 'max(3, 9, 2)'                             # 9
+e 'mean(12.1, 11.8, 12.4); stddev(12.1, 11.8, 12.4)' # 12.1, 0.3   two results
+
+# ----------------------------------------------------------------------
+# Combinatorics and number theory
+
+e 'ncr(49,6)'                                # 13983816   lottery: 6 out of 49
+e '1/ncr(49,6)'                              # 7.15112384201852e-08   the chance of winning
+e 'npr(10,3)'                                # 720
+e 'gcd(1071,462)'                            # 21
+e 'lcm(4,6)'                                 # 12
+e '1-npr(365,23)/365^23'                     # 0.507297234323985   birthday paradox: 23 people
+e 'round(phi^20/sqrt 5)'                     # 6765   the 20th Fibonacci number
+
+# ----------------------------------------------------------------------
+# Rounding
+
+e 'round(2.5)'                               # 3
+e 'round(-2.5)'                              # -3   half away from zero
+e 'round(pi,4)'                              # 3.1416
+e 'round(1234567,-3)'                        # 1235000
+e 'floor(-2.5)'                              # -3
+e 'ceil(-2.5)'                               # -2
+e 'trunc(-2.5)'                              # -2
+
+# ----------------------------------------------------------------------
+# Variables and several results
+
+e 'a=3; b=4; c=hypot(a,b); a+b+c'            # 12   perimeter
+e '2^10; ans*2; ans*2'                       # 1024, 2048, 4096   ans is the previous result
+e x=5                                        # 5   only assignments: the last value is printed
+
+# ----------------------------------------------------------------------
+# Output formats
+
+e -p 3 pi                                    # 3.142
+e -s 1234                                    # 1.23400000000000e+03
+e -g 1234567.5                               # 1,234,567.5
+e -g. 1234567                                # 1.234.567
+e "-g'" 1234567                              # 1'234'567
+e -p19 0.1+0.2                               # 0.3000000000000000444   the exact binary value
+
+# ----------------------------------------------------------------------
+# Comparisons and scripts (-t sets only the exit status)
+
+e '3 > 4'                                    # 0
+e '2^10 == 1024'                             # 1
+e -t '3 > 4'                                 # (prints nothing, exit status 1)
+e -t '2^10 == 1024'                          # (prints nothing, exit status 0)
+
+# ----------------------------------------------------------------------
+# Things to know
+
+e 0.1+0.2                                    # 0.3   looks right...
+e '0.1+0.2 == 0.3'                           # 0   ...but is not exactly 0.3
+e 'abs(0.1+0.2-0.3) < 1e-12'                 # 1   compare with a tolerance
+e 1e16+1                                     # 10000000000000000   beyond 2^53 whole numbers are not exact
+e 'sin pi'                                   # 1.22464679914735e-16   pi itself is rounded
+e '(-8)^(1/3)'                               # nan  (exit status 2)   no odd roots of negatives with ^
+e 'cbrt(-8)'                                 # -2   use cbrt
+e 'k=3; 2k'                                  # 2000   a size suffix wins over a variable
+e 'k=3; 2*k'                                 # 6
+e '4/2(1+1)'                                 # 4   implicit multiplication binds like *

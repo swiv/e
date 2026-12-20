@@ -50,9 +50,10 @@ The version number follows the digits of *e*. The git log reconstructs
 each step from the original release archives; the header of `e.c` describes
 every version in detail.
 
-`README`, `GRAMMAR` and `EXAMPLES` are the original 2001 files, kept as they
-were. They describe the original program: for example, its `log` was base 2,
-while `log` is base 10 here.
+`EXAMPLES` is a runnable collection of examples (`sh EXAMPLES`), and
+`GRAMMAR` describes the current grammar. The original README, GRAMMAR and
+EXAMPLES from 2001 are in the first commit, tagged `v0.02718`; for example,
+`git show v0.02718:GRAMMAR`.
 
 Another copy of the original is at [casey/e](https://github.com/casey/e).
 
