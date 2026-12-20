@@ -58,4 +58,4 @@ Another copy of the original is at [casey/e](https://github.com/casey/e).
 
 ## License
 
-GNU General Public License version 2, as the original (see `GPL`).
+GNU General Public License version 2, as the original (see `COPYING`).
