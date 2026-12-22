@@ -1,8 +1,10 @@
-Grammar of e 0.02718281
+Grammar of e 0.027182818
 
 Each symbol in lower case is a function of the same name in e.c, except
 program, which is the loop in run_program(), and left_par/right_par.
 program is the start symbol. Spaces and tabs between symbols are ignored.
+The multiplication sign and middle dot are read as '*', the division sign
+as '/' and the minus sign as '-'.
 
 program    -> statement
 program    -> program ';' statement        (empty statements are allowed)
@@ -27,8 +29,9 @@ product    -> product '*' unary
 product    -> product '/' unary
 product    -> product '%' unary
 product    -> product power                (implicit multiplication, when
-                                            power starts with a bracket or
-                                            a letter: 2pi, 3(4+1))
+                                            power starts with a bracket, a
+                                            letter, the pi or root sign:
+                                            2pi, 3(4+1))
 
 unary      -> power
 unary      -> '-' unary
@@ -44,6 +47,8 @@ postfix    -> postfix '!'
 primary    -> number
 primary    -> left_par comparison right_par
 primary    -> name
+primary    -> pi_sign                      (the pi sign, same as pi)
+primary    -> root_sign unary              (the root sign, like sqrt 16)
 
 name       -> constant                     (pi e tau phi inf nan ans)
 name       -> variable

@@ -1,6 +1,6 @@
 .\" Man page for e, the command-line expression evaluator.
 .\" View without installing:  man ./e.1
-.TH E 1 "2026-11-16" "e 0.02718281" "User Commands"
+.TH E 1 "2026-12-22" "e 0.027182818" "User Commands"
 .SH NAME
 e \- tiny command-line expression evaluator
 .SH SYNOPSIS
@@ -28,7 +28,15 @@ Calculations use IEEE double precision (about 15\(en16 significant
 digits).
 By default results are printed with up to 15 significant digits, which
 hides the small binary rounding errors of decimal fractions.
-Whole numbers up to 2^64 (about 1.8e19) are printed in full.
+Whole numbers are printed in full up to 2^53 (about 9e15), and up to
+2^64 (about 1.8e19) when the result was computed without rounding:
+.B 2^64
+and
+.B 20!
+show all their digits, while
+.B 3^40
+is printed with 15 significant digits because its last digits are
+unknown.
 .PP
 An expression may contain several statements separated by
 .BR ; .
@@ -76,9 +84,12 @@ Negative numbers get a minus sign, for example
 If more than one of these is given, the last one wins.
 .TP
 .B \-s
-Print in scientific notation, 15 significant digits unless
+Print in scientific notation, up to 15 significant digits without
+trailing zeros
+.RB ( 1.234e+03 ),
+or exactly as many decimals as
 .B \-p
-is given.
+gives.
 .TP
 .BI \-p " N"
 Print exactly
@@ -128,6 +139,10 @@ Sine and cosine are exact at multiples of 30\(de, tangent at multiples
 of 45\(de, so
 .B e \-d cos 90
 prints 0, not 6.1e\-17.
+A result of the inverse functions within rounding noise of a whole
+degree is made exact, so
+.B e \-d asin 0.5
+is exactly 30.
 .TP
 .B \-t
 Test mode.
@@ -193,6 +208,24 @@ is allowed and ignored:
 .BR 1KiB .
 The suffix must touch the number and must not be followed by a letter or
 digit.
+.SS Signs from the Mac keyboard
+These UTF-8 characters are accepted:
+.B \(*p
+(Option\-p) is pi,
+.B \(sr
+(Option\-v) works like
+.B sqrt
+without brackets
+.RB ( \(sr16 ,
+.BR 2\(sr2 ),
+.B \(mu
+and
+.B \(pc
+multiply,
+.B \(di
+(Option\-/) divides and
+.B \(mi
+is a minus sign.
 .SS Operators
 From lowest to highest precedence:
 .TP 14
@@ -456,13 +489,26 @@ is 0.
 shows the real value, 0.3000000000000000444.
 .IP \(bu
 Whole numbers are exact only up to 2^53 = 9007199254740992.
+Above that, a whole number is printed in full only if no rounding
+happened while computing it:
+.B 2^64
+prints 18446744073709551616, but
 .B 1e16+1
-prints 10000000000000000, and
-.B 123456789012345678
-prints 123456789012345680.
+prints 1e+16 and
+.B 2^64\-1
+prints 1.84467440737096e+19, because 2^64\-1 cannot be stored and
+becomes 2^64.
+A number typed with more digits than a double holds, such as
+.BR 123456789012345678 ,
+is shown in full or with 15 digits, depending on whether the C library
+reports that it was rounded.
 .IP \(bu
 .B round(1.005,2)
 is 1, not 1.01: 1.005 is stored as 1.00499999...
+Asking for more decimals than a double holds returns the number
+unchanged:
+.B round(1e300,20)
+is 1e300.
 .IP \(bu
 In radians,
 .B sin pi
@@ -575,6 +621,17 @@ prints 3.00.
 .IP \(bu
 Numbers may be at most 511 characters long, names 31 characters,
 function calls 64 arguments, a run 64 variables and 256 statements.
+Brackets, signs and function calls may be nested 2000 levels deep.
+.IP \(bu
+.B gcd
+and
+.B lcm
+of
+.B inf
+or
+.B nan
+are
+.BR nan .
 .SS Differences from the original e
 .IP \(bu 2
 .B log
@@ -689,6 +746,12 @@ non-integer factorials, stricter syntax checks.
 .B 2026-11-16
 Version 0.02718281, rewritten by Claude (Anthropic): everything else
 described in this manual, unit tests and this manual.
+.TP
+.B 2026-12-22
+Version 0.027182818, with Claude (Anthropic): bug fixes, the
+\(*p \(sr \(mu \(di \(mi signs, exact angles in degree mode, shorter
+.B \-s
+output.
 .PP
 The version number follows the digits of
 .IR e .

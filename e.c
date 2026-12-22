@@ -1,7 +1,7 @@
 /* e - tiny command-line expression evaluator
  *
- * Version 0.02718281: like the original's 0.02718, the version number
- * follows the digits of e, one step (two digits) further.
+ * Version 0.027182818: like the original's 0.02718, the version number
+ * follows the digits of e (2.718281828...); each new version adds digits.
  *
  * History
  *
@@ -61,6 +61,19 @@
  *     scientific notation for very large and very small results.
  *   - Unit tests (test_e.c), man page (e.1), Makefile.
  *
+ * 0.027182818, 2026-12-22 - Claude (Anthropic, model Claude Opus 5.5)
+ *   - Fixed: gcd and lcm looped forever on nan or inf; ncr and npr gave
+ *     1 for huge arguments; very deep nesting crashed (now limited to
+ *     2000 levels); round with extreme decimals gave nan or inf; -p
+ *     accepted overflowing numbers.
+ *   - Whole numbers above 2^53 are printed in full only when exact, so
+ *     2^64 shows all digits but 3^40 and 2^64-1 do not pretend to.
+ *   - Input of the pi, root, multiplication, division and minus signs;
+ *     error arrows count characters, not bytes.
+ *   - Degree mode: inverse trigonometric results within rounding noise
+ *     of a whole degree are exact (asin 0.5 is 30).
+ *   - -s without trailing zeros (1.234e+03).
+ *
  * License: GPL-2, as the original.
  *
  * Build:  cc -O2 -Wall -o e e.c -lm
@@ -78,6 +91,7 @@
  *   postfix    := primary { '!' }
  *   primary    := number [suffix] | '(' comparison ')' | '[' comparison ']'
  *               | constant | variable | function arguments
+ *               | pi sign | root sign unary
  */
 
 #include <stdio.h>
@@ -86,6 +100,12 @@
 #include <math.h>
 #include <ctype.h>
 #include <setjmp.h>
+#include <fenv.h>
+
+/* the inexact flag decides whether a large whole number is printed in full */
+#if defined(__clang__)
+#pragma STDC FENV_ACCESS ON
+#endif
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -94,11 +114,13 @@
 #define M_E 2.71828182845904523536
 #endif
 
-#define E_VERSION   "0.02718281"
+#define E_VERSION   "0.027182818"
 #define E_MAXARGS   64      /* arguments per function call */
 #define E_MAXVARS   64      /* variables per program */
 #define E_MAXSTMTS  256     /* statements per program */
+#define E_MAXDEPTH  2000    /* nesting of brackets, signs and calls */
 #define E_TWO64     18446744073709551616.0
+#define E_TWO53     9007199254740992.0
 
 typedef double type;
 
@@ -132,6 +154,24 @@ static const char *cpos;    /* where the lookahead c was read */
 static char c;              /* lookahead, spaces skipped; 0 at end */
 static type ans;            /* value of the previous statement */
 static const char *fname_pos; /* name of the function being applied */
+static int depth;           /* current nesting, see E_MAXDEPTH */
+
+/* UTF-8 input that next() turns into single tokens: the Mac keyboard types
+   pi with Option-p, the root sign with Option-v and the division sign with
+   Option-/. Multiplication sign, division sign and minus sign become the
+   plain operators; pi and the root sign get token values of their own. */
+#define TOK_PI   '\001'
+#define TOK_ROOT '\002'
+static const struct { const char *utf8; char tok; } utf8_tokens[] =
+{
+	{ "\xcf\x80",     TOK_PI },    /* pi */
+	{ "\xe2\x88\x9a", TOK_ROOT },  /* square root sign */
+	{ "\xc3\x97",     '*' },       /* multiplication sign */
+	{ "\xc2\xb7",     '*' },       /* middle dot */
+	{ "\xc3\xb7",     '/' },       /* division sign */
+	{ "\xe2\x88\x92", '-' },       /* minus sign */
+	{ NULL, 0 }
+};
 
 static jmp_buf on_error;
 static const char *err_msg;
@@ -143,8 +183,19 @@ static int nvars;
 
 static void next(void)
 {
+	int i;
 	while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
 	cpos = p;
+	for (i = 0; utf8_tokens[i].utf8; i++)
+	{
+		size_t l = strlen(utf8_tokens[i].utf8);
+		if (!strncmp(p, utf8_tokens[i].utf8, l))
+		{
+			c = utf8_tokens[i].tok;
+			p += l;
+			return;
+		}
+	}
 	c = *p ? *p++ : 0;
 }
 
@@ -162,7 +213,16 @@ static void fail(const char *msg) { fail_at(cpos, msg); }
 
 static int is_int(type x) { return isfinite(x) && x == floor(x); }
 
-static type from_rad(type x) { return opt.degrees ? x * 180 / M_PI : x; }
+/* radians to degrees for asin, acos, atan and atan2 in degree mode; a result
+   within rounding noise of a whole degree is made exact (asin 0.5 is 30) */
+static type from_rad(type x)
+{
+	type d, r;
+	if (!opt.degrees) return x;
+	d = x * 180 / M_PI;
+	r = round(d);
+	return fabs(d - r) <= 1e-12 * fmax(1, fabs(d)) ? r : d;
+}
 
 /* sine in degrees, exact at multiples of 30 where the result is rational */
 static type sind(type x)
@@ -203,6 +263,7 @@ static type factorial(type x)
 
 static type gcd2(type a, type b)
 {
+	if (!isfinite(a) || !isfinite(b)) return NAN;   /* the loop would never end */
 	a = fabs(a); b = fabs(b);
 	while (b != 0) { type t = fmod(a, b); a = b; b = t; }
 	return a;
@@ -220,6 +281,36 @@ static int shift_count(type n)
 	if (!is_int(n) || n < 0 || n > 63)
 		fail_at(fname_pos, "shift count must be 0..63");
 	return (int)n;
+}
+
+/* x^y. For an integer exponent, try exact repeated squaring first: when no
+   step rounds, the result is exact and the inexact flag stays as it was,
+   whatever pow() might report. Otherwise pow() gives the best value and the
+   inexact flag is raised. */
+static type power_of(type x, type y)
+{
+	fexcept_t saved;
+	type r = 1, b = x;
+	unsigned long m;
+	int inexact;
+
+	if (!isfinite(x) || !is_int(y) || fabs(y) > 1e9) return pow(x, y);
+	m = (unsigned long)fabs(y);
+	fegetexceptflag(&saved, FE_INEXACT);
+	feclearexcept(FE_INEXACT);
+	/* only multiplications inside: an integer counter, because compilers
+	   may expand floor() into instructions that raise the inexact flag */
+	for (; m; m >>= 1)
+	{
+		if (m & 1) r *= b;
+		if (m > 1) b *= b;
+	}
+	if (y < 0) r = 1 / r;
+	inexact = fetestexcept(FE_INEXACT) != 0;
+	fesetexceptflag(&saved, FE_INEXACT);
+	if (!inexact) return r;
+	feraiseexcept(FE_INEXACT);
+	return pow(x, y);
 }
 
 static int cmp_type(const void *a, const void *b)
@@ -266,14 +357,21 @@ static type f_round(const type *a, int n)
 	type m;
 	if (n == 1) return round(a[0]);
 	if (!is_int(a[1])) fail_at(fname_pos, "number of decimals must be an integer");
-	if (a[1] >= 0) { m = pow(10, a[1]);  return round(a[0] * m) / m; }
+	if (a[1] >= 0)
+	{
+		/* beyond the 15-17 digits a double holds, nothing changes */
+		m = pow(10, a[1]);
+		if (!isfinite(m) || fabs(a[0] * m) >= E_TWO53) return a[0];
+		return round(a[0] * m) / m;
+	}
 	m = pow(10, -a[1]);
+	if (!isfinite(m)) return 0 * a[0];   /* rounds to zero, keeps the sign */
 	return round(a[0] / m) * m;
 }
 
 static type f_atan2(const type *a, int n) { (void)n; return from_rad(atan2(a[0], a[1])); }
 static type f_hypot(const type *a, int n) { (void)n; return hypot(a[0], a[1]); }
-static type f_pow(const type *a, int n)   { (void)n; return pow(a[0], a[1]); }
+static type f_pow(const type *a, int n)   { (void)n; return power_of(a[0], a[1]); }
 static type f_logb(const type *a, int n)  { (void)n; return log(a[1]) / log(a[0]); }
 static type f_gcd(const type *a, int n)   { (void)n; return gcd2(a[0], a[1]); }
 
@@ -286,14 +384,15 @@ static type f_lcm(const type *a, int n)
 
 static type f_ncr(const type *a, int n)
 {
-	type N = a[0], k = a[1], r = 1;
-	int i;
+	type N = a[0], k = a[1], r = 1, i;
 	(void)n;
 	if (is_int(N) && is_int(k) && N >= 0)
 	{
+		/* counted in double: k may be far beyond the range of int; the
+		   loop ends after at most about 1100 steps, when r overflows */
 		if (k < 0 || k > N) return 0;
 		if (k > N - k) k = N - k;
-		for (i = 1; i <= (int)k; i++) r = r * (N - k + i) / i;
+		for (i = 1; i <= k && !isinf(r); i++) r = r * (N - k + i) / i;
 		return r;
 	}
 	return tgamma(N + 1) / (tgamma(k + 1) * tgamma(N - k + 1));
@@ -301,13 +400,12 @@ static type f_ncr(const type *a, int n)
 
 static type f_npr(const type *a, int n)
 {
-	type N = a[0], k = a[1], r = 1;
-	int i;
+	type N = a[0], k = a[1], r = 1, i;
 	(void)n;
 	if (is_int(N) && is_int(k) && N >= 0)
 	{
 		if (k < 0 || k > N) return 0;
-		for (i = 0; i < (int)k; i++) r *= N - i;
+		for (i = 0; i < k && !isinf(r); i++) r *= N - i;
 		return r;
 	}
 	return tgamma(N + 1) / tgamma(N - k + 1);
@@ -508,7 +606,7 @@ static int size_suffix(const char *s, type *mul, int *len)
 	if (bin) i++;
 	if (s[i] == 'B') i++;
 	if (isalnum((unsigned char)s[i]) || s[i] == '_') return 0;
-	*mul = pow(bin ? 1024 : 1000, (int)(u - units) + 1);
+	*mul = power_of(bin ? 1024 : 1000, (int)(u - units) + 1);
 	*len = i;
 	return 1;
 }
@@ -632,6 +730,8 @@ static type primary(void)
 	}
 	if (isdigit((unsigned char)c) || c == '.') return number();
 	if (isalpha((unsigned char)c)) return name();
+	if (c == TOK_PI) { next(); return M_PI; }
+	if (c == TOK_ROOT) { next(); return sqrt(unary()); }   /* like sqrt 16 */
 	fail(c ? "syntax error" : "unexpected end");
 	return 0;
 }
@@ -655,16 +755,21 @@ static type power(void)
 	{
 		if (c == '*') p++;
 		next();
-		r = pow(r, unary());
+		r = power_of(r, unary());
 	}
 	return r;
 }
 
 static type unary(void)
 {
-	if (c == '-') { next(); return -unary(); }
-	if (c == '+') { next(); return unary(); }
-	return power();
+	type r;
+	/* every recursion (brackets, signs, function arguments) passes here */
+	if (++depth > E_MAXDEPTH) fail("expression nested too deeply");
+	if (c == '-') { next(); r = -unary(); }
+	else if (c == '+') { next(); r = unary(); }
+	else r = power();
+	depth--;
+	return r;
 }
 
 static type product(void)
@@ -676,7 +781,8 @@ static type product(void)
 		else if (c == '/') { next(); r /= unary(); }
 		else if (c == '%') { next(); r = fmod(r, unary()); }
 		/* implicit multiplication before a bracket or a name: 2pi, 3(4+1) */
-		else if (c == '(' || c == '[' || isalpha((unsigned char)c)) r *= power();
+		else if (c == '(' || c == '[' || c == TOK_PI || c == TOK_ROOT ||
+		         isalpha((unsigned char)c)) r *= power();
 		else break;
 	}
 	return r;
@@ -819,15 +925,29 @@ static void group_digits(char *s, size_t n, char sep)
 	snprintf(s, n, "%s", out);
 }
 
-static void format_value(char *out, size_t n, type x)
+/* exact: the result was computed without rounding (inexact flag clear) */
+static void format_value(char *out, size_t n, type x, int exact)
 {
 	if (isnan(x)) { snprintf(out, n, "nan"); return; }
 	if (isinf(x)) { snprintf(out, n, x > 0 ? "inf" : "-inf"); return; }
 	if (opt.base != 10 && format_base(out, n, x)) return;
 
-	if (opt.sci)           snprintf(out, n, "%.*e", opt.prec < 0 ? 14 : opt.prec, x);
+	if (opt.sci)
+	{
+		snprintf(out, n, "%.*e", opt.prec < 0 ? 14 : opt.prec, x);
+		if (opt.prec < 0)   /* 1.23400000000000e+03 -> 1.234e+03 */
+		{
+			char *e = strchr(out, 'e'), *z = e;
+			while (z > out && z[-1] == '0') z--;
+			if (z > out && z[-1] == '.') z--;
+			memmove(z, e, strlen(e) + 1);
+		}
+	}
 	else if (opt.prec >= 0) snprintf(out, n, "%.*f", opt.prec, x);
-	else if (x == floor(x) && fabs(x) <= E_TWO64) snprintf(out, n, "%.0f", x);
+	/* whole numbers in full: always up to 2^53, up to 2^64 only when exact,
+	   so 2^64 shows all its digits but 3^40 and 2^64-1 do not pretend to */
+	else if (is_int(x) && (fabs(x) <= E_TWO53 || (exact && fabs(x) <= E_TWO64)))
+		snprintf(out, n, "%.0f", x);
 	else                   snprintf(out, n, "%.15g", x);  /* hides 0.1+0.2 noise */
 
 	if (out[0] == '-' && strtod(out, NULL) == 0) memmove(out, out + 1, strlen(out));
@@ -843,12 +963,13 @@ static void format_value(char *out, size_t n, type x)
 static int run_program(const char *s, FILE *out, FILE *err, type *last, int *nonfinite)
 {
 	static type results[E_MAXSTMTS];
-	static int nresults, nstmts;
+	static int exact[E_MAXSTMTS], nresults, nstmts, last_exact;
 	char text[512];
 	int assigned, i;
 	type v;
 
 	buf = p = s;
+	depth = 0;
 	nvars = 0;
 	ans = 0;
 	warning = NULL;
@@ -860,11 +981,16 @@ static int run_program(const char *s, FILE *out, FILE *err, type *last, int *non
 	{
 		if (err)
 		{
+			/* the column in characters, not bytes, so the arrow lines up
+			   after UTF-8 such as pi */
+			int col = 0, left;
+			for (i = 0; i < err_col; i++)
+				if (((unsigned char)buf[i] & 0xc0) != 0x80) col++;
 			fprintf(err, "%s\n", buf);
 			/* "message ---^" if it fits left of the column, else "^--- message" */
-			int left = err_col - (int)strlen(err_msg) - 4;
+			left = col - (int)strlen(err_msg) - 4;
 			if (left >= 0) fprintf(err, "%*s%s ---^\n", left, "", err_msg);
-			else           fprintf(err, "%*s^--- %s\n", err_col, "", err_msg);
+			else           fprintf(err, "%*s^--- %s\n", col, "", err_msg);
 		}
 		return 1;
 	}
@@ -875,22 +1001,24 @@ static int run_program(const char *s, FILE *out, FILE *err, type *last, int *non
 		while (c == ';') next();
 		if (!c) break;
 		if (nstmts == E_MAXSTMTS) fail("too many statements");
+		feclearexcept(FE_INEXACT);
 		v = statement(&assigned);
 		if (c != ';' && c != 0)
 			fail(c == ')' || c == ']' ? "unbalanced bracket" : "syntax error");
 		nstmts++;
 		ans = *last = v;
-		if (!assigned) results[nresults++] = v;
+		last_exact = !fetestexcept(FE_INEXACT);
+		if (!assigned) { exact[nresults] = last_exact; results[nresults++] = v; }
 	}
 	if (!nstmts) fail("empty expression");
-	if (!nresults) results[nresults++] = *last;
+	if (!nresults) { exact[0] = last_exact; results[nresults++] = *last; }
 
 	for (i = 0; i < nresults; i++)
 	{
 		if (!isfinite(results[i])) *nonfinite = 1;
 		if (out)
 		{
-			format_value(text, sizeof text, results[i]);
+			format_value(text, sizeof text, results[i], exact[i]);
 			fprintf(out, "%s\n", text);
 		}
 	}
@@ -927,6 +1055,8 @@ static void help(FILE *f)
 	           "  ( ) or [ ] for grouping and function arguments, ',' between arguments\n"
 	           "\nnumbers: 42  .5  1e-3  0xff  0x1p4  0b1011  0o17  1_000_000\n"
 	           "suffixes: k M G T P E (x1000^n), Ki Mi Gi Ti Pi Ei (x1024^n), optional B\n"
+	           "also accepted: \xcf\x80" " (pi)  \xc3\x97" " \xc2\xb7" " (*)  \xc3\xb7" " (/)  "
+	           "\xe2\x88\x92" " (-)  \xe2\x88\x9a" " (sqrt)\n"
 	           "\nconstants:");
 	for (i = 0; consts[i].name; i++) fprintf(f, " %s", consts[i].name);
 	fprintf(f, " ans (previous statement)\n\nfunctions:\n");
@@ -967,7 +1097,7 @@ static int e_run(int argc, char **argv, FILE *out, FILE *err)
 		if (a[1] == 'p' && (!a[2] || all_digits(a + 2)))
 		{
 			const char *num = a[2] ? a + 2 : (i + 1 < argc ? argv[++i] : "");
-			if (!all_digits(num) || atoi(num) > 40)
+			if (!all_digits(num) || strlen(num) > 2 || atoi(num) > 40)
 			{
 				fprintf(err, "e: -p needs a number of decimal places from 0 to 40\n");
 				return 1;

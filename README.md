@@ -24,7 +24,8 @@ multiplication (`2pi`), comparisons, variables and several statements per
 call; hex, binary and octal input and output; size suffixes (`k M G`,
 `Ki Mi Gi`); digit grouping; a degree mode; rounding, logarithm,
 trigonometric, combinatorics, statistics and bit functions; a test mode and
-a meaningful exit status for shell scripts.
+a meaningful exit status for shell scripts. The signs π, √, ×, ÷ and − from
+the Mac keyboard work too (`e 2π`, `e √2`).
 
 ## Build and install
 
@@ -45,6 +46,7 @@ manual, including caveats of floating-point arithmetic.
 | macOS patch | 2018-04-29 | macOS build fixes, `round` and `trunc` |
 | Gemini revision | 2026-09-22 | revised with Google Gemini |
 | 0.02718281 | 2026-11-16 | rewritten with Claude (Anthropic) |
+| 0.027182818 | 2026-12-22 | bug fixes and Mac keyboard signs, with Claude |
 
 The version number follows the digits of *e*. The git log reconstructs
 each step from the original release archives; the header of `e.c` describes

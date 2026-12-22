@@ -588,7 +588,7 @@ static void test_cli(void)
 	CLI("-5\n", 0, "--", "-5");
 	CLI("-3.14159265358979\n", 0, "-pi");
 	CLI("-0.841470984807897\n", 0, "-sin", "1");
-	CLI("e 0.02718281\n", 0, "--version");
+	CLI("e 0.027182818\n", 0, "--version");
 	CLIE("", "usage:", 1, "-x");
 	CLIE("", "1+*2\n  ^--- syntax error\n", 1, "1+*2");
 	CLIE("", "1+2+3+4+5+6+7+8+9+\nunexpected end ---^\n", 1, "1+2+3+4+5+6+7+8+9+");
@@ -601,8 +601,8 @@ static void test_cli(void)
 	CLI("1e-25\n", 0, "1e-25");
 	CLI("1e+300\n", 0, "1e300");
 	CLI("9007199254740992\n", 0, "2^53");
-	CLI("10000000000000000\n", 0, "1e16+1");          /* beyond 2^53 */
-	CLI("123456789012345680\n", 0, "123456789012345678");
+	CLI("1e+16\n", 0, "1e16+1");                      /* rounded: not in full */
+	CLI("1.23456789012346e+17\n", 0, "123456789012345677+1"); /* rounded */
 	CLI("1000000000000000000\n", 0, "1e18");
 	CLI("18446744073709551616\n", 0, "2^64");     /* exact, printed in full */
 	CLI("3.68934881474191e+19\n", 0, "2^65");
@@ -641,9 +641,9 @@ static void test_cli(void)
 	CLIE("18446744073709551616\n", "too large", 0, "-x", "2^64");
 
 	SECTION("scientific and fixed");
-	CLI("1.23400000000000e+03\n", 0, "-s", "1234");
+	CLI("1.234e+03\n", 0, "-s", "1234");
 	CLI("1.234e+03\n", 0, "-s", "-p", "3", "1234");
-	CLI("0.00000000000000e+00\n", 0, "-s", "0");
+	CLI("0e+00\n", 0, "-s", "0");
 	CLI("-1.5e-07\n", 0, "-s", "-p1", "-1.5e-7");
 	CLI("3.14\n", 0, "-p", "2", "pi");
 	CLI("3.142\n", 0, "-p3", "pi");
@@ -668,7 +668,7 @@ static void test_cli(void)
 	CLI("1,234.57\n", 0, "-g", "-p2", "1234.567");
 	CLI("1e+20\n", 0, "-g", "1e20");
 	CLI("0.333333333333333\n", 0, "-g", "1/3");
-	CLI("1.23400000000000e+03\n", 0, "-g", "-s", "1234");
+	CLI("1.234e+03\n", 0, "-g", "-s", "1234");
 
 	SECTION("degrees option");
 	CLI("0.5\n", 0, "-d", "sin", "30");
@@ -720,6 +720,134 @@ static void test_original_examples(void)
 	VAL("0.5!", sqrt(M_PI) / 2);                   /* original: 1 */
 }
 
+/* Fixes and additions of version 0.027182818 */
+static void test_0027182818(void)
+{
+	char s[200000];
+	int i;
+
+	SECTION("gcd and lcm with nan and inf (used to hang)");
+	EXACT("gcd(nan,1)", NAN);
+	EXACT("gcd(1,nan)", NAN);
+	EXACT("gcd(inf,2)", NAN);
+	EXACT("gcd(2,-inf)", NAN);
+	EXACT("lcm(1,inf)", NAN);
+	EXACT("lcm(nan,4)", NAN);
+	EXACT("gcd(12,18)", 6);
+	EXACT("lcm(4,6)", 12);
+
+	SECTION("ncr and npr with huge arguments (used to give 1)");
+	EXACT("ncr(1e12,5e11)", INFINITY);
+	EXACT("npr(1e12,3e9)", INFINITY);
+	EXACT("ncr(2000,1000)", INFINITY);
+	EXACT("ncr(1e300,1e300)", 1);
+	EXACT("npr(5e9,1)", 5e9);
+	EXACT("npr(3e9,0)", 1);
+	VAL("ncr(1e10,2)", 1e10 * (1e10 - 1) / 2);
+	EXACT("ncr(50,25)", 126410606437752.0);
+	EXACT("npr(10,10)", 3628800);
+
+	SECTION("nesting limit (used to crash)");
+	s[0] = 0;
+	for (i = 0; i < 25000; i++) strcat(s, "sqrt ");
+	strcat(s, "2");
+	ERR(s, "nested too deeply", -1);
+	s[0] = 0;
+	for (i = 0; i < E_MAXDEPTH + 1; i++) strcat(s, "-");
+	strcat(s, "1");
+	ERR(s, "nested too deeply", -1);
+	s[0] = 0;
+	for (i = 0; i < E_MAXDEPTH - 1; i++) strcat(s, "-");
+	strcat(s, "1");
+	EXACT(s, -1);                          /* 1999 signs: allowed */
+	s[0] = 0;
+	for (i = 0; i < 1500; i++) strcat(s, "(");
+	strcat(s, "7");
+	for (i = 0; i < 1500; i++) strcat(s, ")");
+	EXACT(s, 7);
+	EXACT("x=1; x", 1);                    /* the limit resets for each run */
+
+	SECTION("round with extreme decimals");
+	EXACT("round(1.5,400)", 1.5);
+	EXACT("round(1e300,20)", 1e300);
+	EXACT("round(5,-400)", 0);
+	EXACT("round(-5,-400)", 0);
+	EXACT("round(1234.5678,20)", 1234.5678);
+	VAL("round(3.14159,2)", 3.14);
+	EXACT("round(1234.5,-2)", 1200);
+	EXACT("round(nan,2)", NAN);
+	EXACT("round(inf,2)", INFINITY);
+
+	SECTION("-p with too many digits");
+	CLIE("", "-p needs", 1, "-p", "4294967298", "pi");
+	CLIE("", "-p needs", 1, "-p", "123", "pi");
+	CLIE("", "-p needs", 1, "-p4294967298", "pi");
+	CLI("3.14159\n", 0, "-p", "05", "pi");
+	CLI("3.1\n", 0, "-p1", "pi");
+
+	SECTION("whole numbers in full only when exact");
+	CLI("18446744073709551616\n", 0, "2^64");
+	CLI("18446744073709551616\n", 0, "pow(2,64)");
+	CLI("18446744073709551616\n", 0, "2^63*2");
+	CLI("1152921504606846976\n", 0, "2^60");
+	CLI("1152921504606846976\n", 0, "1Ei");
+	CLI("1000000000000000000\n", 0, "10^18");
+	CLI("-9223372036854775808\n", 0, "(-2)^63");
+	CLI("2432902008176640000\n", 0, "20!");
+	CLI("1.84467440737096e+19\n", 0, "2^64-1");   /* would be 2^64 itself */
+	CLI("1.21576654590569e+19\n", 0, "3^40");     /* last digits unknown */
+	CLI("3.33333333333333e+17\n", 0, "1e18/3");
+	CLI("5.10909421717094e+19\n", 0, "21!");
+	CLI("9007199254740992\n", 0, "2^53");
+	CLI("9007199254740992\n", 0, "2^53+1");       /* up to 2^53 always */
+	CLI("4503599627370497\n", 0, "2^52+1");
+	CLI("0.125\n", 0, "2^-3");
+	CLI("18446744073709551616\n2\n", 0, "2^64; 3-1"); /* per statement */
+	CLI("1.21576654590569e+19\n2\n", 0, "3^40; 3-1");
+
+	SECTION("pi, root and operator signs");
+	VAL("2\xcf\x80", 2 * M_PI);                       /* 2pi */
+	VAL("\xcf\x80", M_PI);
+	VAL("\xcf\x80^2", M_PI * M_PI);
+	EXACT("6\xc3\xb7" "3", 2);                       /* division sign */
+	EXACT("2\xc3\x97" "3", 6);                       /* multiplication sign */
+	EXACT("2\xc2\xb7" "3", 6);                       /* middle dot */
+	EXACT("7\xe2\x88\x92" "2", 5);                   /* minus sign */
+	EXACT("\xe2\x88\x92" "2^2", -4);                 /* also unary */
+	EXACT("\xe2\x88\x9a" "16", 4);                   /* root sign */
+	EXACT("\xe2\x88\x9a" "4^2", 4);                  /* like sqrt 4^2 */
+	VAL("2\xe2\x88\x9a" "2", 2 * sqrt(2));
+	EXACT("\xe2\x88\x9a" "(9)+1", 4);
+	VAL("r=2; \xcf\x80 r^2", 4 * M_PI);
+	ERR("2\xcf\x80+\xc3\xa4", "syntax error", 4);   /* byte column */
+	CLIE("", "2\xcf\x80+\xc3\xa4\n   ^--- syntax error\n", 1, "2\xcf\x80+\xc3\xa4");
+	CLI("0.5\n", 0, "-d", "sin(\xcf\x80/6*180/\xcf\x80)");
+
+	SECTION("exact angles in degree mode");
+	opt.degrees = 1;
+	EXACT("asin 0.5", 30);
+	EXACT("asin 0.5 == 30", 1);
+	EXACT("acos 0.5", 60);
+	EXACT("acos(-1)", 180);
+	EXACT("atan 1", 45);
+	EXACT("atan2(1,1)", 45);
+	EXACT("atan2(1,-1)", 135);
+	EXACT("atan2(-1,-1)", -135);
+	EXACT("asin(sin 30)", 30);
+	VAL("asin 0.3", 17.457603123722095);   /* not near a whole degree */
+	reset_options();
+	VAL("asin 0.5", M_PI / 6);             /* radians unchanged */
+
+	SECTION("-s without trailing zeros");
+	CLI("1e+00\n", 0, "-s", "1");
+	CLI("-1.2e-04\n", 0, "-s", "-0.00012");
+	CLI("1e+300\n", 0, "-s", "1e300");
+	CLI("3.14159265358979e+00\n", 0, "-s", "pi");
+	CLI("1.234e+03\n", 0, "-s", "-p3", "1234");
+	CLI("1.00e+00\n", 0, "-s", "-p2", "1");  /* -p keeps the digits */
+	CLI("inf\n", 2, "-s", "1/0");
+}
+
 static void test_help(void)
 {
 	char out_s[16384];
@@ -740,6 +868,7 @@ static void test_help(void)
 		report(strstr(out_s, sig) != NULL, __LINE__, "-h does not list %s", sig);
 	}
 	report(strstr(out_s, "-p N") != NULL, __LINE__, "-h does not list -p");
+	report(strstr(out_s, "\xcf\x80") != NULL, __LINE__, "-h does not list the pi sign");
 	CLIE("", "usage:", 1, "-d");
 }
 
@@ -755,6 +884,7 @@ int main(void)
 	test_variables();
 	test_cli();
 	test_original_examples();
+	test_0027182818();
 	test_help();
 
 	printf("%d tests, %d failed\n", n_tests, n_failed);
